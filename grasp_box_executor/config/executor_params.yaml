@@ -1,0 +1,133 @@
+# ==============================================================================
+# EX001 末端执行与安全控制层配置文件 (grasp_box_executor)
+# 所有坐标均统一表达在机器人底盘根坐标系 base_link 下，规避 left_arm_neutral 歧义
+# ==============================================================================
+
+# 基准坐标系与末端法兰连杆名（与 URDF / MoveIt / wbc_endpose_broadcaster 一致）
+base_frame_id: "base_link"
+arms:
+  left:
+    moveit_group: "left_arm"
+    flange_link: "left_arm_link6"
+    joint_names:
+      - "left_arm_joint1"
+      - "left_arm_joint2"
+      - "left_arm_joint3"
+      - "left_arm_joint4"
+      - "left_arm_joint5"
+      - "left_arm_joint6"
+    joint_states_topic: "/left_arm/joint_states"
+    end_pose_topic: "/whole_body/left_arm/end_pose"
+    neutral_end_pose_topic: "/left_arm/end_pose"
+    neutral_frame_id: "left_arm_neutral"
+    joint_cmd_topic: "/left_arm_joint_controller/commands"
+    pose_cmd_topic: "/left_arm_cartesian_controller/pose_cmd"
+    gripper_joint_name: "left_arm_gripper"
+    gripper_hw_name: "left_arm_gripper"
+    gripper_states_topic: "/left_gripper/joint_states"
+    gripper_cmd_topic: "/left_gripper_controller/commands"
+  right:
+    moveit_group: "right_arm"
+    flange_link: "right_arm_link6"
+    joint_names:
+      - "right_arm_joint1"
+      - "right_arm_joint2"
+      - "right_arm_joint3"
+      - "right_arm_joint4"
+      - "right_arm_joint5"
+      - "right_arm_joint6"
+    joint_states_topic: "/right_arm/joint_states"
+    end_pose_topic: "/whole_body/right_arm/end_pose"
+    neutral_end_pose_topic: "/right_arm/end_pose"
+    neutral_frame_id: "right_arm_neutral"
+    joint_cmd_topic: "/right_arm_joint_controller/commands"
+    pose_cmd_topic: "/right_arm_cartesian_controller/pose_cmd"
+    gripper_joint_name: "right_arm_gripper"
+    gripper_hw_name: "right_arm_gripper"
+    gripper_states_topic: "/right_gripper/joint_states"
+    gripper_cmd_topic: "/right_gripper_controller/commands"
+
+# 升降腰配置（lift_absolute_movej_controller，绝对高度单位：米）
+lift:
+  joint_name: "lift_joint"
+  states_topic: "/lift/joint_states"
+  cmd_topic: "/lift_position_controller/commands"
+  min_m: 0.0
+  max_m: 0.78
+
+# 夹爪 TCP 偏置真源配置（优先从只读挂载的原厂标定文件加载，失败时使用下方默认值）
+# 语义：夹爪指尖中心（TCP）在 {left,right}_arm_link6 法兰坐标系下的位姿
+tcp_calibration_file: "/opt/xr/config/calibration/gripper_tcp.yaml"
+default_tcp_offset:
+  x: 0.215
+  y: 0.0
+  z: -0.01
+  roll: 0.0
+  pitch: 0.0
+  yaw: 0.0
+
+# 机械臂关节软件限位（rad，源自本机 EX001 6DOF HY_1.0 配置，留 0.03 rad 安全余量）
+joint_limits:
+  lower: [-2.76, 0.0, -3.11, -1.54, -1.37, -1.71]
+  upper: [2.76, 3.41, 0.0, 1.54, 1.37, 1.71]
+
+# G 型夹爪（rm001_g1_dvt1）电机位置限位（rad，源自 rm001_g1_dvt1.yaml）
+gripper_limits:
+  lower: 0.0
+  upper: 1.53
+
+# TCP 工作空间软围栏（单位：米，base_link 坐标系；超出围栏将直接拒绝下发指令）
+# 注意：机器人升降腰位于 0.78 m 时，双臂法兰高度约 1.32 m；请按实际工位微调
+workspace_bounds:
+  left:
+    x_min: 0.05
+    x_max: 0.90
+    y_min: -0.25
+    y_max: 0.85
+    z_min: 0.15
+    z_max: 1.90
+  right:
+    x_min: 0.05
+    x_max: 0.90
+    y_min: -0.85
+    y_max: 0.25
+    z_min: 0.15
+    z_max: 1.90
+
+# 后端 A：Mode 0 实时末端笛卡尔控制参数（dual_arm_cartesian_controller）
+# 关键约束：
+# 1. 实机验证 /left_arm_cartesian_controller/pose_cmd 期望 left_arm_neutral 坐标系（与 /left_arm/end_pose 同系）
+# 2. 控制器内部 jump_detection 阈值为 0.04m / 0.1rad，单步必须严格低于此值
+cartesian_realtime:
+  rate_hz: 50.0
+  max_linear_step_m: 0.004       # 单拍最大线位移（4 mm），远小于 40 mm 防触发跳变检测
+  max_angular_step_rad: 0.015    # 单拍最大角位移（~0.86°），远小于 0.1 rad
+  linear_speed_mps: 0.03         # 默认慢速平滑线速度（3.0 cm/s，可通过 --linear-speed 调整）
+  angular_speed_rps: 0.26        # 默认慢速平滑角速度（~15°/s，可通过 --angular-speed 调整）
+  min_duration_sec: 0.35         # 极小步进的最短插值时长（s），确保肉眼可见慢速移动
+  settle_hold_sec: 0.15          # 到位后额外保持末帧指令时长（s）
+  max_initial_jump_m: 0.03       # 发包前硬熔断：首帧指令与实测 neutral 位姿偏差 >3cm 立即拦截！
+  max_command_delta_m: 0.15      # 单次调用允许的最大直线位移（15 cm），防止误输入飞车
+
+# 后端 B：Mode 1 MoveIt 规划 + 关节流式执行参数（left/right_arm_joint_controller）
+moveit_joint_stream:
+  rate_hz: 50.0
+  max_step_m: 0.005              # /compute_cartesian_path 空间采样步长（m）
+  jump_threshold: 0.0            # 0.0 表示关闭启发式跳变过滤（由下方连续性与步长检查把关）
+  avoid_collisions: true         # 启用 MoveIt 碰撞检测（含自碰撞与 PlanningScene 货架）
+  min_fraction: 0.98             # 笛卡尔路径最低完成度要求
+  max_velocity_scaling: 0.08     # 默认 8% 低速安全档（严禁设为 0.0，MoveIt 中 0.0 会回退为全速 1.0！）
+  max_acceleration_scaling: 0.08
+  max_cartesian_speed_mps: 0.03  # 末端法兰笛卡尔限速（3.0 cm/s）
+  max_joint_step_rad: 0.03       # 单拍（20ms）允许的最大单关节步进（rad）
+  settle_hold_sec: 0.20
+
+# 安全看门狗与模式守护参数
+safety:
+  max_tracking_error_rad: 0.25   # 流式下发期间最大允许跟踪误差（安全控制器硬保护为 0.5 rad）
+  enable_collision_watchdog: true
+  collision_status_topic: "/arm/collision_status"
+  collision_distance_topic: "/arm/collision_distance"
+  sdk_task_start_wait_sec: 1.8   # 启动 TASK_TYPE_SDK 后等待 TaskManager 1Hz tick 进入 RUNNING
+  service_timeout_sec: 8.0
+  debug_marker_topic: "/grasp_box/executor/debug_markers"
