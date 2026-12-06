@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="850" viewBox="0 0 1500 850" role="img"><title>滑槽放置姿态坐标关系示意图</title><desc>相机观测固定标签得到滑槽基座位姿，托盘回原位后用配方定义盒子目标，再由固定吸盘盒子关系计算工具目标。</desc>
+<style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif;fill:#24354b;font-size:24px} .title{font-size:34px;font-weight:600}.sub{font-size:21px;fill:#617287}.small{font-size:20px}.line{fill:none;stroke:#52667a;stroke-width:3;stroke-linejoin:round}.light{fill:#f2f5f8;stroke:#7890a6;stroke-width:2}.box{fill:#f6dfbc;stroke:#a9783f;stroke-width:2}.act{fill:#d9eeee;stroke:#237c80;stroke-width:3}.ghost{fill:none;stroke:#8ba0b4;stroke-width:2;stroke-dasharray:8 7}.leader{fill:none;stroke:#7890a6;stroke-width:2}</style>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" fill="none" stroke="#237c80" stroke-width="1.5"/></marker></defs>
+<text x="55" y="58" class="title" text-anchor="start">放置姿态的坐标关系</text>
+<text x="55" y="96" class="sub" text-anchor="start">统一约定：ᴬTᴮ 表示将 B 系中的点变换到 A 系</text>
+<rect x="65" y="180" width="285" height="150" rx="0" class="light"/>
+<text x="207" y="237" class="" text-anchor="middle">机器人基座 B</text>
+<text x="207" y="283" class="small" text-anchor="middle">机器人当前参考系</text>
+<rect x="425" y="180" width="285" height="150" rx="0" class="light"/>
+<text x="567" y="237" class="" text-anchor="middle">相机 C</text>
+<text x="567" y="283" class="small" text-anchor="middle">图像时刻的 TF</text>
+<rect x="785" y="180" width="285" height="150" rx="0" class="light"/>
+<text x="927" y="237" class="" text-anchor="middle">固定标签 A</text>
+<text x="927" y="283" class="small" text-anchor="middle">每次到位重新观测</text>
+<rect x="1145" y="180" width="285" height="150" rx="0" class="light"/>
+<text x="1287" y="237" class="" text-anchor="middle">滑槽基座 G</text>
+<text x="1287" y="283" class="small" text-anchor="middle">标签安装关系已标定</text>
+<line x1="358" y1="255" x2="413" y2="255" class="act" marker-end="url(#arrow)"/>
+<line x1="718" y1="255" x2="773" y2="255" class="act" marker-end="url(#arrow)"/>
+<line x1="1078" y1="255" x2="1133" y2="255" class="act" marker-end="url(#arrow)"/>
+<text x="385" y="159" class="small" text-anchor="middle">ᴮTᶜ</text>
+<text x="745" y="159" class="small" text-anchor="middle">ᶜTᴬ</text>
+<text x="1105" y="159" class="small" text-anchor="middle">(ᴳTᴬ)⁻¹</text>
+<text x="750" y="394" class="" text-anchor="middle">定位链：ᴮTᴳ = ᴮTᶜ · ᶜTᴬ · (ᴳTᴬ)⁻¹</text>
+<rect x="95" y="540" width="300" height="135" rx="0" class="light"/>
+<line x1="105" y1="662" x2="385" y2="662" class="line"/>
+<text x="245" y="581" class="" text-anchor="middle">托盘 V（接料原位）</text>
+<text x="245" y="623" class="small" text-anchor="middle">ᴳTⱽ(0) 已标定</text>
+<rect x="585" y="528" width="230" height="160" rx="0" class="box"/>
+<text x="700" y="584" class="" text-anchor="middle">目标咖啡盒 O</text>
+<text x="700" y="626" class="small" text-anchor="middle">列号 i、层号 k</text>
+<line x1="415" y1="608" x2="555" y2="608" class="act" marker-end="url(#arrow)"/>
+<rect x="1100" y="493" width="220" height="35" rx="0" class="act"/>
+<rect x="1125" y="528" width="24" height="19" rx="0" class="act"/>
+<rect x="1200" y="528" width="24" height="19" rx="0" class="act"/>
+<rect x="1275" y="528" width="24" height="19" rx="0" class="act"/>
+<rect x="1090" y="547" width="240" height="141" rx="0" class="box"/>
+<text x="1210" y="463" class="" text-anchor="middle">吸盘工具 U</text>
+<text x="1210" y="597" class="" text-anchor="middle">咖啡盒 O</text>
+<text x="1210" y="638" class="small" text-anchor="middle">工具—盒子关系固定</text>
+<line x1="845" y1="608" x2="1065" y2="608" class="act" marker-end="url(#arrow)"/>
+<text x="950" y="575" class="small" text-anchor="middle">反推工具目标</text>
+<text x="750" y="755" class="" text-anchor="middle">工具目标 = 基座定位 × 托盘原位变换 × 盒子目标 × 固定吸附关系的逆</text>
+<text x="750" y="802" class="sub" text-anchor="middle">无需逐次重新估计手持盒子相对工具的位置；更换配方、工具或开度后重新标定</text>
+</svg>

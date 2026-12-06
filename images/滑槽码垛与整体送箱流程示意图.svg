@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1040" viewBox="0 0 1500 1040" role="img"><title>滑槽码垛与整体送箱流程示意图</title><desc>宽松放置、收拢靠齐、托盘携垛送入、推板保持盒垛位置并抽回托盘四个阶段。</desc>
+<style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif;fill:#24354b;font-size:24px} .title{font-size:34px;font-weight:600}.sub{font-size:21px;fill:#617287}.small{font-size:20px}.line{fill:none;stroke:#52667a;stroke-width:3;stroke-linejoin:round}.light{fill:#f2f5f8;stroke:#7890a6;stroke-width:2}.box{fill:#f6dfbc;stroke:#a9783f;stroke-width:2}.act{fill:#d9eeee;stroke:#237c80;stroke-width:3}.ghost{fill:none;stroke:#8ba0b4;stroke-width:2;stroke-dasharray:8 7}.leader{fill:none;stroke:#7890a6;stroke-width:2}</style>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" fill="none" stroke="#237c80" stroke-width="1.5"/></marker></defs>
+<text x="55" y="58" class="title" text-anchor="start">码垛、归整与整体送箱流程</text>
+<text x="55" y="96" class="sub" text-anchor="start">上方俯视仅画一层；双层时由全高推板覆盖整垛</text>
+<text x="55" y="170" class="" text-anchor="start">A  宽松承接</text>
+<text x="55" y="207" class="small" text-anchor="start">吸盘释放并退出后，才允许机构动作</text>
+<path d="M445 245H705V475H445" class="line"/>
+<rect x="115" y="253" width="255" height="220" rx="0" class="light"/>
+<rect x="170" y="273" width="175" height="55" rx="0" class="box"/>
+<text x="257" y="310" class="" text-anchor="middle">3</text>
+<rect x="170" y="340" width="175" height="55" rx="0" class="box"/>
+<text x="257" y="377" class="" text-anchor="middle">2</text>
+<rect x="170" y="407" width="175" height="55" rx="0" class="box"/>
+<text x="257" y="444" class="" text-anchor="middle">1</text>
+<rect x="145" y="270" width="5" height="185" rx="0" class="act"/>
+<line x1="60" y1="362" x2="145" y2="362" class="line"/>
+<line x1="125" y1="467" x2="360" y2="467" class="line"/>
+<line x1="125" y1="263" x2="360" y2="263" class="act"/>
+<line x1="355" y1="270" x2="355" y2="455" class="act"/>
+<text x="240" y="509" class="small" text-anchor="middle">盒间保留承接间隙</text>
+<text x="570" y="500" class="small" text-anchor="middle">纸箱</text>
+<text x="790" y="170" class="" text-anchor="start">B  整垛靠齐</text>
+<text x="790" y="207" class="small" text-anchor="start">侧板与推板限力收拢，挡门暂不退开</text>
+<path d="M1180 245H1440V475H1180" class="line"/>
+<rect x="850" y="253" width="255" height="220" rx="0" class="light"/>
+<rect x="915" y="273" width="175" height="60" rx="0" class="box"/>
+<text x="1002" y="310" class="" text-anchor="middle">3</text>
+<rect x="915" y="333" width="175" height="60" rx="0" class="box"/>
+<text x="1002" y="370" class="" text-anchor="middle">2</text>
+<rect x="915" y="393" width="175" height="60" rx="0" class="box"/>
+<text x="1002" y="430" class="" text-anchor="middle">1</text>
+<rect x="903" y="270" width="5" height="185" rx="0" class="act"/>
+<line x1="795" y1="362" x2="903" y2="362" class="line"/>
+<line x1="860" y1="453" x2="1095" y2="453" class="line"/>
+<line x1="860" y1="272" x2="1095" y2="272" class="act"/>
+<line x1="1090" y1="270" x2="1090" y2="455" class="act"/>
+<line x1="995" y1="239" x2="995" y2="268" class="act" marker-end="url(#arrow)"/>
+<text x="985" y="509" class="small" text-anchor="middle">归整完成后核对外形</text>
+<text x="1305" y="500" class="small" text-anchor="middle">纸箱</text>
+<text x="55" y="620" class="" text-anchor="start">C  托盘携垛送入</text>
+<text x="55" y="657" class="small" text-anchor="start">箱口对接完成，挡门退开后整体送入</text>
+<path d="M445 695H705V925H445" class="line"/>
+<rect x="115" y="703" width="255" height="220" rx="0" class="light"/>
+<rect x="450" y="703" width="255" height="220" rx="0" class="light"/>
+<rect x="465" y="723" width="175" height="60" rx="0" class="box"/>
+<text x="552" y="760" class="" text-anchor="middle">3</text>
+<rect x="465" y="783" width="175" height="60" rx="0" class="box"/>
+<text x="552" y="820" class="" text-anchor="middle">2</text>
+<rect x="465" y="843" width="175" height="60" rx="0" class="box"/>
+<text x="552" y="880" class="" text-anchor="middle">1</text>
+<rect x="453" y="720" width="5" height="185" rx="0" class="act"/>
+<line x1="60" y1="812" x2="453" y2="812" class="line"/>
+<line x1="205" y1="965" x2="595" y2="965" class="act" marker-end="url(#arrow)"/>
+<text x="570" y="950" class="small" text-anchor="middle">纸箱</text>
+<text x="790" y="620" class="" text-anchor="start">D  推板留位、托盘抽回</text>
+<text x="790" y="657" class="small" text-anchor="start">盒垛由纸箱承接，托盘抽回后推板退出</text>
+<path d="M1180 695H1440V925H1180" class="line"/>
+<rect x="850" y="703" width="255" height="220" rx="0" class="light"/>
+<rect x="1200" y="723" width="175" height="60" rx="0" class="box"/>
+<text x="1287" y="760" class="" text-anchor="middle">3</text>
+<rect x="1200" y="783" width="175" height="60" rx="0" class="box"/>
+<text x="1287" y="820" class="" text-anchor="middle">2</text>
+<rect x="1200" y="843" width="175" height="60" rx="0" class="box"/>
+<text x="1287" y="880" class="" text-anchor="middle">1</text>
+<rect x="1188" y="720" width="5" height="185" rx="0" class="act"/>
+<line x1="795" y1="812" x2="1188" y2="812" class="line"/>
+<line x1="1155" y1="965" x2="885" y2="965" class="act" marker-end="url(#arrow)"/>
+<text x="1305" y="950" class="small" text-anchor="middle">纸箱</text>
+</svg>

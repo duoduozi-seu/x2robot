@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1020" viewBox="0 0 1500 1020" role="img"><title>滑槽码垛机构总体示意图</title><desc>固定基座标签定位，顶部敞口放置，侧板与推板收拢，薄托盘携带三盒一层或三盒两层进入纸箱。</desc>
+<style>text{font-family:"PingFang SC","Microsoft YaHei",sans-serif;fill:#24354b;font-size:24px} .title{font-size:34px;font-weight:600}.sub{font-size:21px;fill:#617287}.small{font-size:20px}.line{fill:none;stroke:#52667a;stroke-width:3;stroke-linejoin:round}.light{fill:#f2f5f8;stroke:#7890a6;stroke-width:2}.box{fill:#f6dfbc;stroke:#a9783f;stroke-width:2}.act{fill:#d9eeee;stroke:#237c80;stroke-width:3}.ghost{fill:none;stroke:#8ba0b4;stroke-width:2;stroke-dasharray:8 7}.leader{fill:none;stroke:#7890a6;stroke-width:2}</style>
+<rect width="100%" height="100%" fill="white"/>
+<defs><marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M1 1L8 5L1 9" fill="none" stroke="#237c80" stroke-width="1.5"/></marker></defs>
+<text x="55" y="58" class="title" text-anchor="start">滑槽码垛机构总体方案</text>
+<text x="55" y="96" class="sub" text-anchor="start">概念示意，不按比例；标签图案不可用于实际标定</text>
+<text x="65" y="154" class="" text-anchor="start">俯视图：+X 送入纸箱，+Y 为三盒并排方向</text>
+<rect x="225" y="230" width="430" height="400" rx="0" class="light"/>
+<rect x="330" y="500" width="270" height="100" rx="0" class="box"/>
+<text x="465" y="561" class="" text-anchor="middle">咖啡盒 1</text>
+<rect x="330" y="380" width="270" height="100" rx="0" class="box"/>
+<text x="465" y="441" class="" text-anchor="middle">咖啡盒 2</text>
+<rect x="330" y="260" width="270" height="100" rx="0" class="box"/>
+<text x="465" y="321" class="" text-anchor="middle">咖啡盒 3</text>
+<line x1="225" y1="615" x2="655" y2="615" class="line"/>
+<rect x="225" y="222" width="430" height="8" rx="0" class="act"/>
+<rect x="290" y="245" width="10" height="365" rx="0" class="act"/>
+<line x1="80" y1="425" x2="290" y2="425" class="line"/>
+<rect x="620" y="240" width="10" height="370" rx="0" class="act"/>
+<path d="M935 240H1410V625H935" class="line"/>
+<text x="1165" y="405" class="" text-anchor="middle">已撑开并固定的纸箱</text>
+<text x="1165" y="448" class="" text-anchor="middle">箱口朝向滑槽</text>
+<path d="M655 615H935 M655 630H935" class="leader"/>
+<line x1="685" y1="455" x2="880" y2="455" class="act" marker-end="url(#arrow)"/>
+<text x="780" y="425" class="" text-anchor="middle">+X 送箱</text>
+<line x1="445" y1="198" x2="445" y2="218" class="leader"/>
+<text x="445" y="190" class="" text-anchor="middle">可收拢侧板（+Y侧）</text>
+<line x1="460" y1="200" x2="460" y2="212" class="act" marker-end="url(#arrow)"/>
+<text x="72" y="205" class="" text-anchor="start">全高整面推板</text>
+<path d="M250 198L292 240" class="leader"/>
+<text x="690" y="205" class="" text-anchor="start">可退让出口挡门</text>
+<path d="M780 215L632 255" class="leader"/>
+<text x="1160" y="205" class="" text-anchor="middle">纸箱定位与箱口导向</text>
+<text x="345" y="655" class="" text-anchor="middle">固定侧基准（Y = 0）</text>
+<text x="780" y="662" class="" text-anchor="middle">薄托盘／箱口搭接区</text>
+<rect x="75" y="680" width="80" height="80" rx="0" class="light"/>
+<text x="115" y="715" class="" text-anchor="middle">TAG</text>
+<text x="115" y="745" class="small" text-anchor="middle">示意</text>
+<line x1="155" y1="720" x2="225" y2="630" class="leader"/>
+<text x="65" y="799" class="" text-anchor="start">基座固定 AprilTag</text>
+<text x="65" y="831" class="sub" text-anchor="start">托盘原位时完成放置定位</text>
+<line x1="90" y1="570" x2="175" y2="570" class="act" marker-end="url(#arrow)"/>
+<line x1="90" y1="570" x2="90" y2="480" class="act" marker-end="url(#arrow)"/>
+<text x="180" y="578" class="" text-anchor="start">X</text>
+<text x="80" y="466" class="" text-anchor="start">Y</text>
+<text x="65" y="610" class="small" text-anchor="start">Z 朝向图外</text>
+<text x="620" y="738" class="" text-anchor="start">从箱口沿 −X 观察：3盒 × 最多2层</text>
+<line x1="670" y1="950" x2="1250" y2="950" class="line"/>
+<line x1="670" y1="770" x2="670" y2="950" class="line"/>
+<rect x="1245" y="770" width="8" height="180" rx="0" class="act"/>
+<rect x="685" y="860" width="165" height="80" rx="0" class="box"/>
+<text x="767" y="909" class="" text-anchor="middle">下1</text>
+<rect x="865" y="860" width="165" height="80" rx="0" class="box"/>
+<text x="947" y="909" class="" text-anchor="middle">下2</text>
+<rect x="1045" y="860" width="165" height="80" rx="0" class="box"/>
+<text x="1127" y="909" class="" text-anchor="middle">下3</text>
+<rect x="685" y="775" width="165" height="80" rx="0" class="ghost"/>
+<text x="767" y="824" class="" text-anchor="middle">上1</text>
+<rect x="865" y="775" width="165" height="80" rx="0" class="ghost"/>
+<text x="947" y="824" class="" text-anchor="middle">上2</text>
+<rect x="1045" y="775" width="165" height="80" rx="0" class="ghost"/>
+<text x="1127" y="824" class="" text-anchor="middle">上3</text>
+<text x="680" y="988" class="sub" text-anchor="start">上层为可选配置；上方保持敞开，无固定盒间隔板</text>
+</svg>
