@@ -1,0 +1,78 @@
+# ==============================================================================
+# x2robot 端 grasp_box 抓取流水线统一配置（config/grasp_pipeline.yaml）
+# ------------------------------------------------------------------------------
+# 对接局域网 Ada5000 双独立 FastAPI 服务（:8000 选盒分割 + :8001 双目视差）
+# 所有相对路径均以 /home/xr/seu_ws/src/grasp_box 为根目录解析。
+# ==============================================================================
+
+remote:
+  mask_server_url: "http://192.168.31.101:8000"
+  stereo_server_url: "http://192.168.31.101:8001"
+  mask_timeout_sec: 180.0          # 务必配长，兼容 :8000 服务端人工拉框弹窗交互
+  stereo_timeout_sec: 60.0
+  dispatch_mode: "sequential"      # "sequential"（先8000，有目标再8001）| "parallel"（双端口并发）
+  save_debug_on_server: true
+  priority_order: [7, 8, 9, 4, 5, 6, 1, 2, 3]
+
+camera:
+  calibration_file: "config/head_camera_calibration.yaml"
+  rgb_backend: "sdk"               # 默认 "sdk"；可选回退 "ros2"
+  stereo_backend: "sdk"            # 默认 "sdk"；可选回退 "head_stereo_capture" | "v4l2"
+  sdk_server: "localhost:50051"
+  sdk_timeout_sec: 5.0
+  # 系统 Python 从本机 robot 环境加载 X2Robot SDK
+  sdk_extra_site_packages: "/home/xr/anaconda3/envs/robot/lib/python3.12/site-packages"
+  # 当前 EX001 sdk_server / x2robot-1.0.9 尚未实现 GetLeftEyeImage/GetRightEyeImage RPC 时，
+  # 允许 stereo_backend="sdk" 自动回退至 tools/head_stereo_capture.py 并给出明确告警
+  sdk_stereo_fallback_to_head_stereo_capture: true
+  stereo_source: "auto"            # head_stereo_capture 源："auto" | "teleoperation" | "/dev/HeadStereoRGB" | 流地址
+  stereo_swapped: false            # 与 head_camera_calibration.yaml 的 sources.stereo_swapped 保持一致
+  rgb_image_topic: "/camera_head_front/color/image_raw"
+  rgb_optical_frame: "camera_head_front_color_optical_frame"
+  base_frame: "base_link"
+  tf_timeout_sec: 3.0
+  max_sync_skew_ms: 100.0
+
+lane_warp:
+  manual_lane_corners: true        # true: 弹窗顺时针点4角+宽高比；false: AprilTag + 货架 yaml 自动投影
+  shelf_layout_file: "config/coffee_shelf_layout.yaml"
+  default_lane_id: "L1_C1"         # AprilTag 自动模式默认目标通道
+  default_aspect_ratio: null       # null 时自动读取 coffee_shelf_layout.yaml 的 width_x / height_z (≈0.375)
+  warp_max_side_px: 640            # 固定正视图长边像素，按宽高比计算 (W_warp, H_warp)
+
+geometry:
+  min_depth_m: 0.20
+  max_depth_m: 2.50
+  mask_erode_px: 3
+  depth_mad_k: 3.5
+  ransac_distance_threshold_m: 0.003
+  ransac_max_iterations: 600
+  ransac_seed: 42
+  min_inliers: 100
+  min_inlier_ratio: 0.35
+  center_patch_ratio: 0.20
+  center_patch_min_points: 15
+
+grasp:
+  z_offset_m: 0.0                 # 沿 base_link +Z 竖直向上偏置（m）
+  normal_push_offset_m: 0.08        # 沿平面法线向盒内推入偏置（m）
+  pre_grasp_retreat_m: 0.12
+  lift_clear_m: 0.015
+  retreat_out_m: 0.15
+  gripper_open_rad: 1.20
+  gripper_close_rad: 0.35
+  arm_selection: "auto"            # "auto"（y >= 0 → left, y < 0 → right）| "left" | "right"
+  auto_lift_enabled: false
+  confirm_before_move: true
+
+executor:
+  backend: "dry-run"               # CLI --executor sdk 启用真机，--dry-run 优先
+  position_tolerance_m: 0.01       # 各段结束后的实测 TCP 与目标的最大距离
+  orientation_tolerance_deg: 5.0   # 实测与目标姿态的最大相对转角
+
+visualization:
+  show_2d_overlay: true
+  show_3d_viewer: true
+  viewer_backend: "matplotlib"     # "matplotlib" | "open3d"
+  save_debug: true
+  debug_dir: "debug_dumps"

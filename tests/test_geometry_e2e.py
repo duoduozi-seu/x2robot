@@ -1,0 +1,528 @@
+"""单元测试 4（关键）：使用真实 head_camera_calibration.yaml 合成虚拟咖啡盒正面验证端到端 3D 几何精度。
+
+覆盖验收指标：
+- 真实标定 Q、rgb_from_rectified_left、cameras.rgb（含 8 参 rational_polynomial 畸变）
+- 已知 3D 中心与倾角法线的虚拟咖啡盒正面 → 合成 float16 视差图（经 LZ4 编解码）+ 单目 mask
+- 完整跑通 rgbd_align → plane_fitting → pose_builder：
+  1. 3D 中心位置误差 < 1 mm
+  2. 法线角误差 < 0.5°
+  3. 6DoF TCP 姿态右手正交（+X 入盒、+Z 朝上）
+  4. z_offset_m / normal_push_offset_m 与 4 段路点、自动左右选臂精确无误
+- 同时验证 2D 重投影叠加图、3D 无头渲染落盘、DryRunExecutor/确认门控、以及 run_grasp --offline-dir 回归。
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import cv2
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from grasp_box_bringup.executor_adapter import (
+    ArmExecutorBase,
+    DryRunExecutor,
+    execute_pick_sequence,
+)
+from grasp_box_bringup import run_grasp
+from grasp_box_bringup.run_grasp import build_arg_parser, run_pipeline
+from grasp_box_geometry.plane_fitting import fit_front_plane
+from grasp_box_geometry.pose_builder import Pose6D, build_grasp_plan
+from grasp_box_geometry.rgbd_align import align_disparity_to_rgb_mask
+from grasp_box_geometry.visualizer import (
+    render_2d_overlay,
+    save_debug_bundle,
+    show_3d_scene,
+)
+from grasp_box_remote.codec import decode_disparity_lz4_b64, encode_disparity_lz4_b64
+from grasp_box_remote.client import DisparityResponse, PairInferenceResult, TargetMaskResponse
+from grasp_box_vision.camera_capture import (
+    CaptureBundle,
+    HeadCameraCalibration,
+    load_head_camera_calibration,
+)
+
+
+def _invert_se3(mat: np.ndarray) -> np.ndarray:
+    inv = np.eye(4, dtype=np.float64)
+    rt = mat[:3, :3].T
+    inv[:3, :3] = rt
+    inv[:3, 3] = -(rt @ mat[:3, 3])
+    return inv
+
+
+def _synthesize_coffee_box_scene(
+    cal: HeadCameraCalibration,
+    *,
+    p_front_base: np.ndarray,
+    n_in_base: np.ndarray,
+    T_base_cam: np.ndarray,
+    box_width_m: float = 0.080,
+    box_height_m: float = 0.120,
+    add_outliers: bool = True,
+):
+    """基于真实标定正向光线求交生成合成视差图（float16）与单目 RGB 目标 mask。"""
+    n_in_base = n_in_base / np.linalg.norm(n_in_base)
+    world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    t_horiz = np.cross(world_up, n_in_base)
+    t_horiz /= np.linalg.norm(t_horiz)
+    t_vert = np.cross(n_in_base, t_horiz)
+    t_vert /= np.linalg.norm(t_vert)
+
+    # 构造咖啡盒正面 4 个 3D 角点（base_link → rgb_cam → rectified_left）
+    hw, hh = box_width_m / 2.0, box_height_m / 2.0
+    corners_base = np.array(
+        [
+            p_front_base + hw * t_horiz + hh * t_vert,
+            p_front_base - hw * t_horiz + hh * t_vert,
+            p_front_base - hw * t_horiz - hh * t_vert,
+            p_front_base + hw * t_horiz - hh * t_vert,
+        ],
+        dtype=np.float64,
+    )
+
+    T_cam_base = _invert_se3(T_base_cam)
+    T_rect_rgb = _invert_se3(cal.rgb_from_rectified_left)
+    T_rect_base = T_rect_rgb @ T_cam_base
+
+    corners_cam = corners_base @ T_cam_base[:3, :3].T + T_cam_base[:3, 3]
+    p_front_cam = T_cam_base[:3, :3] @ p_front_base + T_cam_base[:3, 3]
+    n_in_cam = T_cam_base[:3, :3] @ n_in_base
+
+    # 1. 投影到 1280×720 单目 RGB 渲染目标 mask
+    rgb_w, rgb_h = cal.rgb.image_size
+    uv_corners, _ = cv2.projectPoints(
+        corners_cam.reshape(-1, 1, 3),
+        np.zeros(3),
+        np.zeros(3),
+        cal.rgb.camera_matrix,
+        cal.rgb.distortion_coefficients,
+    )
+    uv_corners = uv_corners.reshape(4, 2)
+    mask_rgb = np.zeros((rgb_h, rgb_w), dtype=np.uint8)
+    cv2.fillConvexPoly(mask_rgb, np.rint(uv_corners).astype(np.int32), 255)
+
+    # 2. 在 rectified_left 相机下用精确光线-平面求交生成 1280×960 视差图
+    rect_w, rect_h = cal.rectification.image_size
+    P_left = cal.rectification.P_left
+    Q = cal.rectification.Q
+    fx = float(P_left[0, 0])
+    fy = float(P_left[1, 1])
+    cx = float(P_left[0, 2])
+    cy = float(P_left[1, 2])
+    q32 = float(Q[3, 2])  # +1 / baseline_m
+
+    p_front_rect = T_rect_base[:3, :3] @ p_front_base + T_rect_base[:3, 3]
+    n_in_rect = T_rect_base[:3, :3] @ n_in_base
+    t_horiz_rect = T_rect_base[:3, :3] @ t_horiz
+    t_vert_rect = T_rect_base[:3, :3] @ t_vert
+
+    # 背景货架设在 1.8m 处，盒子正面位于真实平面上
+    bg_disp = (fx / q32) / 1.80
+    disparity = np.full((rect_h, rect_w), bg_disp, dtype=np.float64)
+
+    # 仅在盒子正面投影包围盒内求解光线交点（极快且全分辨率精确）
+    corners_rect = corners_base @ T_rect_base[:3, :3].T + T_rect_base[:3, 3]
+    u_c = fx * (corners_rect[:, 0] / corners_rect[:, 2]) + cx
+    v_c = fy * (corners_rect[:, 1] / corners_rect[:, 2]) + cy
+    u_lo = max(0, int(math.floor(np.min(u_c))) - 6)
+    u_hi = min(rect_w - 1, int(math.ceil(np.max(u_c))) + 6)
+    v_lo = max(0, int(math.floor(np.min(v_c))) - 6)
+    v_hi = min(rect_h - 1, int(math.ceil(np.max(v_c))) + 6)
+
+    uu, vv = np.meshgrid(
+        np.arange(u_lo, u_hi + 1, dtype=np.float64),
+        np.arange(v_lo, v_hi + 1, dtype=np.float64),
+    )
+    # 单位射线方向 d_ray = [(u-cx)/fx, (v-cy)/fy, 1]
+    rx = (uu - cx) / fx
+    ry = (vv - cy) / fy
+    rz = np.ones_like(rx)
+    denom = rx * n_in_rect[0] + ry * n_in_rect[1] + rz * n_in_rect[2]
+    numer = float(np.dot(p_front_rect, n_in_rect))
+    z_hit = numer / denom  # 因为 rz == 1，交点 = z_hit * [rx, ry, 1]
+
+    px = z_hit * rx
+    py = z_hit * ry
+    pz = z_hit
+    rel_x = px - p_front_rect[0]
+    rel_y = py - p_front_rect[1]
+    rel_z = pz - p_front_rect[2]
+
+    local_u = rel_x * t_horiz_rect[0] + rel_y * t_horiz_rect[1] + rel_z * t_horiz_rect[2]
+    local_v = rel_x * t_vert_rect[0] + rel_y * t_vert_rect[1] + rel_z * t_vert_rect[2]
+    on_face = (np.abs(local_u) <= hw) & (np.abs(local_v) <= hh) & (z_hit > 0.2)
+
+    # 按 Q 公式：Z = fx / (d * Q[3,2]) => d = fx / (Z * Q[3,2])
+    disp_face = fx / (z_hit * q32)
+    patch = disparity[v_lo : v_hi + 1, u_lo : u_hi + 1]
+    patch[on_face] = disp_face[on_face]
+
+    if add_outliers:
+        # 注入 5% 强离群深度噪点，验证 MAD + RANSAC 鲁棒性
+        rng = np.random.default_rng(2026)
+        ys, xs = np.nonzero(on_face)
+        n_out = max(1, int(0.05 * ys.size))
+        pick = rng.choice(ys.size, size=n_out, replace=False)
+        patch[ys[pick], xs[pick]] = (fx / q32) / 1.45  # 偏离约 0.5m 的背景穿透噪点
+
+    # 真实经过 float16 + LZ4 编解码链路（包含 FP16 量化效应）
+    b64_disp, shape = encode_disparity_lz4_b64(disparity, dtype="float16")
+    disp_f16 = decode_disparity_lz4_b64(b64_disp, shape, disparity_dtype="float16")
+
+    orig_rgb = np.full((rgb_h, rgb_w, 3), 40, dtype=np.uint8)
+    orig_rgb[mask_rgb > 0] = (90, 140, 180)
+    return orig_rgb, mask_rgb, disp_f16, p_front_cam, n_in_cam, uv_corners
+
+
+def _ex001_T_base_cam() -> np.ndarray:
+    """使用实测 EX001 头部相机到 base_link 的外参位姿（前倾俯视货架）。"""
+    mat = np.eye(4, dtype=np.float64)
+    # 绕相机自身稍微俯视货架的真实外参
+    mat[:3, :3] = Rotation.from_quat(
+        [-0.6251785, 0.6252930, -0.3303032, 0.3302428]
+    ).as_matrix()
+    mat[:3, 3] = np.array([0.16374, 0.0, 1.65128], dtype=np.float64)
+    return mat
+
+
+def test_synthetic_3d_geometry_end_to_end_accuracy(calibration_path, tmp_path):
+    """关键验收：合成倾斜咖啡盒经真实标定跑通全 3D 链路，中心误差 < 1mm、法线角误差 < 0.5°。"""
+    cal = load_head_camera_calibration(calibration_path)
+    T_base_cam = _ex001_T_base_cam()
+
+    # 在相机正前方 ~0.85m 处构造倾斜咖啡盒正面（偏航 +12°、俯仰 -8°，y > 0 应选左臂）
+    p_front_true_base = np.array([0.85, 0.14, 1.15], dtype=np.float64)
+    yaw_rad = math.radians(12.0)
+    pitch_rad = math.radians(-8.0)
+    n_in_true_base = np.array(
+        [
+            math.cos(pitch_rad) * math.cos(yaw_rad),
+            math.cos(pitch_rad) * math.sin(yaw_rad),
+            math.sin(pitch_rad),
+        ],
+        dtype=np.float64,
+    )
+    n_in_true_base /= np.linalg.norm(n_in_true_base)
+
+    orig_rgb, mask_rgb, disp_f16, p_front_true_cam, n_in_true_cam, uv_corners = (
+        _synthesize_coffee_box_scene(
+            cal,
+            p_front_base=p_front_true_base,
+            n_in_base=n_in_true_base,
+            T_base_cam=T_base_cam,
+        )
+    )
+
+    # 1. rgbd_align
+    aligned = align_disparity_to_rgb_mask(
+        disparity=disp_f16,
+        target_mask_orig=mask_rgb,
+        calibration=cal,
+        min_depth_m=0.20,
+        max_depth_m=2.50,
+        mask_erode_px=3,
+    )
+    assert aligned.used_eroded_mask is True
+    assert aligned.points_cam.shape[0] > 500
+
+    # 2. plane_fitting
+    fit = fit_front_plane(
+        points_cam=aligned.points_cam,
+        pixels_uv=aligned.pixels_uv,
+        target_mask_orig=mask_rgb,
+        ransac_distance_threshold_m=0.003,
+        ransac_max_iterations=600,
+        min_inliers=100,
+        min_inlier_ratio=0.35,
+        center_patch_ratio=0.20,
+    )
+    assert fit.quality_ok is True
+    assert fit.inlier_ratio > 0.85
+    assert fit.rms_residual_m < 0.001
+    # 法线指向盒内（远离相机）
+    assert float(np.dot(fit.normal_cam, fit.center_cam)) > 0.0
+
+    # 3. pose_builder（叠加非零偏置，精确验证 offset 与 4 段路点）
+    z_off = 0.012
+    n_push = 0.018
+    pre_ret = 0.12
+    lift_m = 0.015
+    ret_out = 0.15
+
+    plan = build_grasp_plan(
+        center_cam=fit.center_cam,
+        normal_cam=fit.normal_cam,
+        T_base_cam=T_base_cam,
+        z_offset_m=z_off,
+        normal_push_offset_m=n_push,
+        pre_grasp_retreat_m=pre_ret,
+        lift_clear_m=lift_m,
+        retreat_out_m=ret_out,
+        arm_selection="auto",
+    )
+
+    # 核心精度断言：中心误差 < 1 mm，法线角误差 < 0.5°
+    center_err_mm = float(np.linalg.norm(plan.p_front_base - p_front_true_base)) * 1000.0
+    cos_ang = float(np.clip(np.dot(plan.n_in_base, n_in_true_base), -1.0, 1.0))
+    normal_err_deg = math.degrees(math.acos(cos_ang))
+
+    assert center_err_mm < 1.0, f"中心误差超标：{center_err_mm:.3f} mm"
+    assert normal_err_deg < 0.5, f"法线角误差超标：{normal_err_deg:.3f} deg"
+
+    # 校验 6DoF 右手正交性（TCP +X 入盒、+Y 水平、+Z 朝上）
+    R = plan.rotation_base
+    assert np.allclose(R.T @ R, np.eye(3), atol=1e-9)
+    assert abs(np.linalg.det(R) - 1.0) < 1e-9
+    assert np.allclose(R[:, 0], plan.n_in_base, atol=1e-9)
+    assert abs(R[2, 1]) < 1e-9  # y_axis 严格水平
+    assert R[2, 2] > 0.9        # z_axis 朝上
+
+    # 校验偏置叠加与 4 段路点解析关系
+    x_axis = plan.n_in_base
+    expected_grasp = plan.p_front_base + np.array([0.0, 0.0, z_off]) + n_push * x_axis
+    assert np.allclose(plan.grasp_pose.position, expected_grasp, atol=1e-9)
+    assert np.allclose(plan.pre_grasp_pose.position, expected_grasp - pre_ret * x_axis, atol=1e-9)
+    assert np.allclose(
+        plan.lift_clear_pose.position,
+        expected_grasp + np.array([0.0, 0.0, lift_m]),
+        atol=1e-9,
+    )
+    assert np.allclose(
+        plan.retreat_pose.position,
+        plan.lift_clear_pose.position - ret_out * x_axis,
+        atol=1e-9,
+    )
+    assert plan.arm == "left"
+
+    # 测试右臂自动选择（y < 0 → right）与强制指定覆盖
+    plan_right = build_grasp_plan(
+        center_cam=np.array([0.20, 0.0, 0.80]),
+        normal_cam=n_in_true_cam,
+        T_base_cam=T_base_cam,
+        arm_selection="auto",
+    )
+    assert plan_right.grasp_pose.y < 0.0
+    assert plan_right.arm == "right"
+
+    # 4. 验证 2D 重投影叠加、3D 无头截图与 debug_dumps 落盘
+    overlay = render_2d_overlay(
+        orig_rgb,
+        mask_rgb,
+        fit,
+        plan,
+        T_base_cam,
+        cal,
+        request_id="ut_geom_001",
+        target_slot_id=7,
+        target_quad_orig=uv_corners.tolist(),
+    )
+    assert overlay.shape == orig_rgb.shape
+    out_dir = save_debug_bundle(
+        tmp_path / "debug_dumps",
+        "ut_geom_001",
+        orig_rgb=orig_rgb,
+        target_mask_orig=mask_rgb,
+        disparity=disp_f16,
+        overlay_2d=overlay,
+        plane_fit=fit,
+        grasp_plan=plan,
+        T_base_cam=T_base_cam,
+        save_3d_snapshot=True,
+    )
+    assert (out_dir / "overlay_2d.png").exists()
+    assert (out_dir / "scene_3d.png").exists()
+    assert (out_dir / "disparity_f16.npy").exists()
+    assert (out_dir / "result_summary.json").exists()
+
+    # 单独验证无头 show_3d_scene 导出图片
+    extra_3d = tmp_path / "extra_3d.png"
+    show_3d_scene(fit, plan, T_base_cam, show=False, save_path=extra_3d, request_id="ut_geom_001")
+    assert extra_3d.exists()
+
+
+class _FakeHardwareExecutor(ArmExecutorBase):
+    """用于验证真机执行器模式下动臂前终端确认门控。"""
+
+    is_dry_run = False
+
+    def __init__(self):
+        self.events = []
+
+    def prepare(self, arm: str) -> None:
+        self.events.append(("prepare", arm))
+
+    def set_gripper(self, arm: str, position_rad: float) -> None:
+        self.events.append(("gripper", arm, round(position_rad, 3)))
+
+    def move_tcp(self, arm: str, pose: Pose6D, stage_name: str = "") -> None:
+        self.events.append(("move", arm, stage_name))
+
+    def shutdown(self) -> None:
+        self.events.append(("shutdown",))
+
+
+def test_executor_adapter_and_offline_cli_regression(calibration_path, pipeline_config_path, tmp_path):
+    """验证 DryRunExecutor、真机确认取消/放行门控，以及 run_grasp --offline-dir 全链路回归。"""
+    cal = load_head_camera_calibration(calibration_path)
+    T_base_cam = _ex001_T_base_cam()
+    orig_rgb, mask_rgb, disp_f16, _, _, _ = _synthesize_coffee_box_scene(
+        cal,
+        p_front_base=np.array([0.82, 0.12, 1.18]),
+        n_in_base=np.array([0.98, 0.18, -0.08]),
+        T_base_cam=T_base_cam,
+    )
+
+    # 准备离线目录
+    offline_dir = tmp_path / "offline_case"
+    offline_dir.mkdir()
+    cv2.imwrite(str(offline_dir / "orig_rgb.png"), orig_rgb)
+    cv2.imwrite(str(offline_dir / "target_mask_orig.png"), mask_rgb)
+    np.save(offline_dir / "disparity_f16.npy", disp_f16)
+    (offline_dir / "T_base_cam.json").write_text(
+        json.dumps({"T_base_cam": T_base_cam.tolist()}), encoding="utf-8"
+    )
+
+    # 通过临时配置把 debug_dir 指向 tmp_path，避免污染仓库目录
+    import yaml
+
+    cfg_data = yaml.safe_load(Path(pipeline_config_path).read_text(encoding="utf-8"))
+    cfg_data["visualization"]["debug_dir"] = str(tmp_path / "cli_debug")
+    tmp_cfg = tmp_path / "pipeline.yaml"
+    tmp_cfg.write_text(yaml.safe_dump(cfg_data, allow_unicode=True), encoding="utf-8")
+
+    parser = build_arg_parser()
+    args = parser.parse_args(
+        [
+            "--config",
+            str(tmp_cfg),
+            "--offline-dir",
+            str(offline_dir),
+            "--dry-run",
+            "--no-gui-vis",
+            "--request-id",
+            "ut_cli_offline",
+        ]
+    )
+    dry_exec = DryRunExecutor()
+    out = run_pipeline(args, executor=dry_exec)
+    assert out["ok"] is True
+    assert out["executed"] is True
+    assert out["grasp_plan"].arm == "left"
+    assert [a.get("stage", a["action"]) for a in dry_exec.executed_actions] == [
+        "prepare",
+        "set_gripper",
+        "pre_grasp",
+        "grasp",
+        "set_gripper",
+        "lift_clear",
+        "retreat",
+        "shutdown",
+    ]
+    assert (tmp_path / "cli_debug" / "ut_cli_offline" / "overlay_2d.png").exists()
+    assert (tmp_path / "cli_debug" / "ut_cli_offline" / "scene_3d.png").exists()
+
+    # 即使跳过确认，--dry-run 也应完成模拟流程，传入的硬件执行器应收到零次调用。
+    args.no_confirm = True
+    hardware = _FakeHardwareExecutor()
+    replay = run_pipeline(args, executor=hardware)
+    assert replay["executed"] is True
+    assert hardware.events == []
+
+    # 测试真机执行器模式下：输入 'q' 取消不触发任何动臂动作
+    hw_cancel = _FakeHardwareExecutor()
+    ok_cancel = execute_pick_sequence(
+        hw_cancel, out["grasp_plan"], confirm_before_move=True, input_fn=lambda _: "q"
+    )
+    assert ok_cancel is False
+    assert hw_cancel.events == []
+
+    # 测试真机执行器模式下：按 Enter 放行完整 4 段序列
+    hw_go = _FakeHardwareExecutor()
+    ok_go = execute_pick_sequence(
+        hw_go, out["grasp_plan"], confirm_before_move=True, input_fn=lambda _: ""
+    )
+    assert ok_go is True
+    assert [e[0] if e[0] != "move" else e[2] for e in hw_go.events] == [
+        "prepare",
+        "gripper",
+        "pre_grasp",
+        "grasp",
+        "gripper",
+        "lift_clear",
+        "retreat",
+        "shutdown",
+    ]
+
+
+def test_online_sdk_pick_from_cli(pipeline_config_path, calibration_path, monkeypatch):
+    cfg = run_grasp.load_pipeline_config(pipeline_config_path)
+    cfg["visualization"]["save_debug"] = False
+    tf = _ex001_T_base_cam()
+    rgb, mask, disp, *_ = _synthesize_coffee_box_scene(
+        load_head_camera_calibration(calibration_path),
+        p_front_base=np.array([0.82, 0.12, 1.18]), n_in_base=np.array([1., 0., 0.]),
+        T_base_cam=tf,
+    )
+    bundle = CaptureBundle(rgb, rgb, rgb, 0.)
+    monkeypatch.setattr(run_grasp, "_acquire_images_and_tf", lambda *a, **kw: (bundle, tf))
+    warp = SimpleNamespace(lane_warp_rgb=rgb, homography_H=np.eye(3))
+    monkeypatch.setattr(run_grasp, "_acquire_lane_warp_maybe_offline", lambda *a, **kw: warp)
+    pair = PairInferenceResult(
+        "test", "sequential", TargetMaskResponse(True, "test", True, target_mask_orig=mask),
+        DisparityResponse(True, "test", disp, list(disp.shape)), False,
+    )
+    client = Mock()
+    client.infer_pair.return_value = pair
+    sdk = Mock()
+    sdk.move_tcp.side_effect = lambda arm, pose, stage_name: pose
+    make_sdk = Mock(return_value=sdk)
+    monkeypatch.setitem(sys.modules, "x2robot", SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "grasp_box_executor", SimpleNamespace(SdkArmExecutor=make_sdk))
+    cfg["camera"]["sdk_server"] = "example:50051"
+    parser = build_arg_parser()
+    args = parser.parse_args(["--executor", "sdk", "--arm", "right", "--no-gui-vis"])
+    monkeypatch.setattr("builtins.input", lambda prompt: "q")
+    pair.mask_result.has_target = False
+    assert run_pipeline(cfg, args=args, remote_client=client)["has_target"] is False
+    pair.mask_result.has_target = True
+    assert run_pipeline(cfg, args=args, remote_client=client)["executed"] is False
+    make_sdk.assert_not_called()
+
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    out = run_pipeline(cfg, args=args, remote_client=client)
+    assert out["executed"] and out["executor"] == "sdk"
+    make_sdk.assert_called_once_with(server="example:50051")
+    plan = out["grasp_plan"]
+    assert [call[0] for call in sdk.method_calls] == [
+        "prepare", "set_gripper", "move_tcp", "move_tcp", "set_gripper", "move_tcp",
+        "move_tcp", "shutdown",
+    ]
+    assert [call.args[:2] for call in sdk.move_tcp.call_args_list] == [
+        ("right", plan.waypoints[stage]) for stage in ("pre_grasp", "grasp", "lift_clear", "retreat")
+    ]
+    sdk.reset_mock()
+    sdk.move_tcp.side_effect = lambda *a, **kw: Pose6D(5., 0., 0., 0., 0., 0., 1.)
+    with pytest.raises(RuntimeError, match="pre_grasp"):
+        run_pipeline(cfg, args=args, remote_client=client)
+    sdk.set_gripper.assert_called_once_with("right", plan.gripper_open_rad)
+    sdk.move_tcp.assert_called_once()
+    sdk.shutdown.assert_called_once()
+
+    sdk.reset_mock()
+    cfg["executor"]["backend"] = "sdk"
+    args.dry_run = True
+    assert run_pipeline(cfg, args=args, remote_client=client)["executor"] == "dry-run"
+    assert sdk.method_calls == []
+
+
+def test_offline_rejects_sdk_before_collecting_images(tmp_path):
+    args = build_arg_parser().parse_args(["--offline-dir", str(tmp_path), "--executor", "sdk"])
+    with pytest.raises(ValueError, match="--offline-dir"):
+        run_pipeline(args)
