@@ -54,12 +54,12 @@ geometry:
   center_patch_min_points: 15
 
 grasp:
-  z_offset_m: 0.0                 # 沿 base_link +Z 竖直向上偏置（m）
+  z_offset_m: 0.02                 # 沿 base_link +Z 竖直向上偏置（m）
   normal_push_offset_m: 0.08        # 沿平面法线向盒内推入偏置（m）
   pre_grasp_retreat_m: 0.12
   lift_clear_m: 0.015
   retreat_out_m: 0.15
-  gripper_open_rad: 1.20
+  gripper_open_rad: 0.7
   gripper_close_rad: 0.35
   arm_selection: "auto"            # "auto"（y >= 0 → left, y < 0 → right）| "left" | "right"
   auto_lift_enabled: false
