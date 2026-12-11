@@ -18,6 +18,7 @@ import numpy as np
 
 from .camera_capture import HeadCameraCalibration
 from .shelf_locator import ShelfLocator, get_default_lane_aspect_ratio
+from .shelf_pose_refiner import make_vertical_4dof_refiner
 
 
 class UserCancelledError(RuntimeError):
@@ -331,6 +332,7 @@ def acquire_lane_warp(
     *,
     calibration: Optional[HeadCameraCalibration] = None,
     lane_id: Optional[str] = None,
+    t_base_cam: Optional[np.ndarray] = None,
     input_fn: Callable[[str], str] = input,
 ) -> LaneWarpResult:
     """根据 lane_warp.manual_lane_corners 开关执行手动 4 角点选或 AprilTag 自动投影。"""
@@ -357,11 +359,15 @@ def acquire_lane_warp(
         raise ValueError("manual_lane_corners=false（AprilTag 自动模式）需要提供 calibration")
 
     locator = ShelfLocator(layout_file)
+    pose_refiner = make_vertical_4dof_refiner(
+        t_base_cam, enabled=bool(lane_warp_cfg.get("vertical_z_align", True))
+    )
     corners_px, lane_ratio, _ = locator.locate_and_project_lane(
         orig_rgb,
         lane_id=chosen_lane,
         camera_matrix=calibration.rgb.camera_matrix,
         dist_coeffs=calibration.rgb.distortion_coefficients,
+        pose_refiner=pose_refiner,
     )
     ratio = float(cfg_ratio) if cfg_ratio is not None else lane_ratio
     return warp_lane(

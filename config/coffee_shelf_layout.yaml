@@ -1,84 +1,128 @@
 # ==============================================================================
-# EX001 咖啡盒货架相对位姿定义文件（coffee_shelf_layout.yaml）
-# ------------------------------------------------------------------------------
-# 本文件是 AprilTag ↔ 咖啡架整体 ↔ 4×8 通道 ↔ 9 格固定咖啡盒 的唯一真源配置。
-# 推荐使用配套可视化工具编辑并确认后写入，避免手算出错：
-#   python3 /home/xr/seu_ws/src/grasp_box/tools/shelf_layout_tool.py
+# 货架正面实测标注（单位 m）
+# front_grid_m 给出开口间的板厚与可选边距，resolved.lanes 为生成的通道坐标。
+# apriltags.items 保存已确定贴法的标签位姿，供 ShelfLocator 读取。
+# front_rotation_cw_deg 是面对货架时，相对 OpenCV 正向码图的顺时针角度。
+# planar_items 中的旧标注可在编辑器内补选朝向。
 # ==============================================================================
 
-schema_version: "1.0"
-shelf_id: "coffee_rack_4x8"
-description: "EX001 4层×8通道×宽3高1-3(9格)咖啡盒货架相对位姿配置"
-
-# 坐标系约定（全部采用标准右手坐标系，单位：米 m / 角度 deg）
-coordinate_convention:
-  shelf_base: "咖啡架正面几何中心：+X面对货架向右(C1→C8)，+Y垂直货架正面朝里(进槽方向)，+Z竖直向上(L1→L4)"
-  lane_frame: "每个通道正面底板中心：+X向右，+Y进槽向里，+Z竖直向上"
-  box_frame: "每个咖啡盒几何中心（抽象为长方形）：+X宽方向向右，+Y深方向向里，+Z高方向向上；编号1..9为底排(1,2,3)→中排(4,5,6)→顶排(7,8,9)"
-  apriltag_frame: "面对Tag平面：+X向右，+Y向上，+Z垂直向外指向相机（平贴货架正面时 T_tag_to_shelf_base 旋转为 roll=-90°）"
-
-# 1. AprilTag 配置：每个 Tag 独立维护 tag_to_shelf_base（T_tag_shelf），多 Tag 同框时支持融合
-#    初始 items 为空：未初始化时不绘制；请在可视化工具中点击“+ 添加 AprilTag”输入相对关系后确认写入
+schema_version: '2.0'
+shelf_id: coffee_rack_4x8
+description: EX001 货架、通道与 AprilTag 实测标注
+coordinate_convention: {shelf_base: 咖啡架正面几何中心：+X面对货架向右(C1→Cn)，+Y垂直货架正面朝里(进槽方向)，+Z竖直向上(L1→Lm), lane_frame: 通道开口前沿左下内角：+X
+    向右，+Y 向里，+Z 向上, apriltag_frame: 面对Tag平面：+X向右，+Y向上，+Z垂直向外指向相机（平贴货架正面时 T_tag_to_shelf_base 旋转为 roll=-90°）}
 apriltags:
-  default_family: "tag36h11"
+  default_family: tag36h11
   default_size_m: 0.05
-  fusion:
-    enabled: true
-    strategy: "multi_tag_pnp"          # 同时看到多个 Tag 时优先多 Tag 角点联合 PnP
-    fallback_strategy: "weighted_se3_average"
-    min_decision_margin: 30.0
-  items: []
-
-# 2. 咖啡架整体与 4层×8通道 参数化定义（只需标间距或首尾 2 点，自动算出全部 32 通道；支持单层/单通道稀疏微调）
+  fusion: {enabled: true, strategy: multi_tag_pnp, fallback_strategy: weighted_se3_average, min_decision_margin: 30}
+  items:
+  - family: tag25h9
+    id: 4
+    size_m: 0.05
+    label: 中右横梁
+    front_rotation_cw_deg: 0  
+    tag_in_shelf_base:
+      xyz_m: [0.364, 0.0, -0.1515]
+      rpy_deg: [90, 0, 0]
+    pose_detector: OpenCV
+    tag_to_shelf_base:
+      xyz_m: [-0.364, 0.1515, 0.0]
+      rpy_deg: [-90.0, -0.0, 0.0]
+  - family: tag25h9
+    id: 8
+    size_m: 0.05
+    label: 中左横梁
+    front_rotation_cw_deg: 90
+    tag_in_shelf_base:
+      xyz_m: [-0.198, 0.0, -0.1515]
+      rpy_deg: [90, 90, 0]
+    pose_detector: OpenCV
+    tag_to_shelf_base:
+      xyz_m: [-0.1515, 0.198, 0.0]
+      rpy_deg: [-90.0, -0.0, 90.0]
+  planar_items: []
 shelf:
-  # 货架整体外形尺寸（仅用于可视化参考外框，单位：米；请按实际卷尺测量值在工具中修改）
-  outer_size_m:
-    width_x: 0.960
-    depth_y: 0.300
-    height_z: 1.360
-  num_layers: 4                        # L1(最底) .. L4(最顶)
-  num_lanes_per_layer: 8               # C1(最左) .. C8(最右)
-
-  # 单通道外形尺寸（用于可视化窗框与盒尺寸干涉检查，单位：米）
-  lane_geometry_m:
-    width_x: 0.105                     # 单通道净宽（宽放 3 个咖啡盒）
-    depth_y: 0.250                     # 单通道深度
-    height_z: 0.280                    # 单通道净高（高叠 1~3 个咖啡盒）
-
-  # 32 通道相对 shelf_base（货架中心）的生成方式
+  outer_size_m: {width_x: 0.849, depth_y: 0.3, height_z: 0.976}
+  num_layers: 3
+  num_lanes_per_layer: 3
+  lane_geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
   lane_layout:
-    # 可选模式：
-    #   "uniform_center"    : 只需输入相邻通道横距 pitch_x + 层距 pitch_z + 中心偏置，自动对称算出 32 通道
-    #   "two_point_anchors" : 只需实测 L1_C1(最左下) 与 L4_C8(最右上) 两个通道坐标，其余 30 通道自动线性等分
-    mode: "uniform_center"
+    origin: front_bottom_left
+    mode: uniform_center
     uniform_center:
-      pitch_x_m: 0.112                 # 相邻通道中心横距（X）
-      pitch_z_m: 0.320                 # 相邻层底板中心竖距（Z）
-      front_y_m: 0.000                 # 通道前缘相对 shelf_base 正面的 Y 偏移
-      center_offset_m: [0.0, 0.0, -0.140]  # 全部 32 个通道底板网格中心相对 shelf_base 的偏置（默认令通道净高区上下居中）
+      pitch_x_m: 0.281
+      pitch_z_m: 0.303
+      front_y_m: 0.0
+      center_offset_m: [-0.108, 0.0, -0.125]
     two_point_anchors:
-      first_lane_L1_C1_xyz_m: [-0.392, 0.000, -0.620]
-      last_lane_L4_C8_xyz_m: [0.392, 0.000, 0.340]
-    layer_overrides: {}                # 稀疏整层微调，例: L3: {dx: 0.0, dy: 0.0, dz: 0.002}
-    lane_overrides: {}                 # 稀疏单通道微调，例: L2_C5: {dx: -0.002, dy: 0.001, dz: 0.0, droll: 0.0, dpitch: 0.0, dyaw: 0.0}
-
-# 3. 通道内 9 个固定咖啡盒（抽象为长方形，宽 3 × 高 1~3）通用模板，全 32 通道共享
-box_slots:
-  cols_x: 3                            # 宽方向 3 列 (1=左, 2=中, 3=右)
-  max_stacks_z: 3                      # 高方向 1~3 叠 (1=底, 2=中, 3=顶)
-  box_size_m:
-    width_x: 0.030                     # 单盒宽度 (X)
-    depth_y: 0.120                     # 单盒深度 (Y)
-    height_z: 0.085                    # 单盒高度 (Z)
-  generator:
-    gap_x_m: 0.003                     # 同排左右相邻盒间隙 (X)
-    gap_z_m: 0.000                     # 同列上下叠放间隙 (Z)
-    front_inset_y_m: 0.010             # 盒前端相对通道前缘的退距（盒心 Y = front_inset_y + depth_y / 2）
-    bottom_offset_z_m: 0.000           # 最底排盒底相对通道底板的偏移 (Z)
-    center_offset_x_m: 0.000           # 3 列盒子整体相对通道中心的左右偏置 (X)
-  slot_overrides: {}                   # 稀疏单槽微调（槽位 1..9），例: 5: {dx: 0.0, dy: 0.002, dz: 0.0}
-
-# 4. 自动展开缓存（每次经工具确认写入时自动重算；下游感知/规划可直接读取，无需手改）
+      first_lane_L1_C1_xyz_m: [-0.389, 0.0, -0.428]
+      last_lane_L4_C8_xyz_m: [0.173, 0.0, 0.178]
+    layer_overrides: {}
+    lane_overrides: {}
+    front_grid_m: {gap_x: 0.065, gap_z: 0.053, left: 0.0355, right: 0.0355, bottom: 0.06, top: 0.06}
+  lane_geometry_overrides_m: {}
 resolved:
-  lanes: {}
-  box_slots: {}
+  lanes:
+    L1_C1:
+      layer: 1
+      lane: 1
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [-0.389, 0.0, -0.428]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L1_C2:
+      layer: 1
+      lane: 2
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [-0.108, 0.0, -0.428]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L1_C3:
+      layer: 1
+      lane: 3
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [0.173, 0.0, -0.428]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L2_C1:
+      layer: 2
+      lane: 1
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [-0.389, 0.0, -0.125]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L2_C2:
+      layer: 2
+      lane: 2
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [-0.108, 0.0, -0.125]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L2_C3:
+      layer: 2
+      lane: 3
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [0.173, 0.0, -0.125]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L3_C1:
+      layer: 3
+      lane: 1
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [-0.389, 0.0, 0.178]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L3_C2:
+      layer: 3
+      lane: 2
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [-0.108, 0.0, 0.178]
+        rpy_deg: [0.0, 0.0, 0.0]
+    L3_C3:
+      layer: 3
+      lane: 3
+      geometry_m: {width_x: 0.216, depth_y: 0.25, height_z: 0.25}
+      pose_in_shelf_base:
+        xyz_m: [0.173, 0.0, 0.178]
+        rpy_deg: [0.0, 0.0, 0.0]

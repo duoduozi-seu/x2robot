@@ -34,14 +34,15 @@ camera:
   max_sync_skew_ms: 100.0
 
 lane_warp:
-  manual_lane_corners: true        # true: 弹窗顺时针点4角+宽高比；false: AprilTag + 货架 yaml 自动投影
+  manual_lane_corners: false        # true: 弹窗顺时针点4角+宽高比；false: AprilTag + 货架 yaml 自动投影
+  vertical_z_align: true           # AprilTag 模式启用 base_link +Z 竖直 4-DoF 约束矫正（false 回退 6-DoF）
   shelf_layout_file: "config/coffee_shelf_layout.yaml"
-  default_lane_id: "L1_C1"         # AprilTag 自动模式默认目标通道
+  default_lane_id: "L2_C2"         # AprilTag 自动模式默认目标通道
   default_aspect_ratio: null       # null 时自动读取 coffee_shelf_layout.yaml 的 width_x / height_z (≈0.375)
   warp_max_side_px: 640            # 固定正视图长边像素，按宽高比计算 (W_warp, H_warp)
 
 geometry:
-  min_depth_m: 0.20
+  min_depth_m: 0.10
   max_depth_m: 2.50
   mask_erode_px: 3
   depth_mad_k: 3.5

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""货架实测标注工具。运行 python3 tools/shelf_layout_tool.py 启动离线网页。
+"""货架实测标注工具（v2.0）。运行 python3 tools/shelf_layout_tool.py 启动离线网页。
 
-以货架正面中心为参考，标注 AprilTag、通道前沿左下角、开口净尺寸和相邻原点间距。
-旧配置在内存中换算，只有在网页中确认写入后才备份原文件并保存。
+在 X–Z 正视图中由通用开口、板厚与可选边距推导各通道左下内角。
+平贴 AprilTag 按码族和 ID 显示实际码图，选择贴法后生成定位器使用的刚体变换。
+只有在网页中确认写入后才备份原文件并保存。
 可用 --file 指定 YAML 文件，用 --host、--port 设置监听地址。
 """
 
@@ -21,6 +22,7 @@ import sys
 import threading
 import webbrowser
 from typing import Any, Dict, List, Tuple
+from urllib.parse import parse_qs, urlsplit
 
 import yaml
 
@@ -28,10 +30,10 @@ import yaml
 DEFAULT_LAYOUT_PATH = (
     Path(__file__).resolve().parent.parent / "config" / "coffee_shelf_layout.yaml"
 )
-# 旧版配置省略定位参数时使用的中点坐标（m）。
-LEGACY_GRID_CENTER = [0.0, 0.0, -0.140]
-LEGACY_FIRST_LANE = [-0.392, 0.0, -0.620]
-LEGACY_LAST_LANE = [0.392, 0.0, 0.340]
+# 默认定位参数（v2.0 front_bottom_left 原点约定，单位 m）。
+DEFAULT_GRID_CENTER = [-0.0525, 0.0, -0.140]
+DEFAULT_FIRST_LANE = [-0.4445, 0.0, -0.620]
+DEFAULT_LAST_LANE = [0.3395, 0.0, 0.340]
 
 
 # ==============================================================================
@@ -105,11 +107,11 @@ def resolve_lanes(layout: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     pitch_x = float(uc.get("pitch_x_m", 0.112))
     pitch_z = float(uc.get("pitch_z_m", 0.320))
     front_y = float(uc.get("front_y_m", 0.0))
-    c_off = [float(v) for v in uc.get("center_offset_m", LEGACY_GRID_CENTER)]
+    c_off = [float(v) for v in uc.get("center_offset_m", DEFAULT_GRID_CENTER)]
 
     tp = ll.get("two_point_anchors") or {}
-    p0 = [float(v) for v in tp.get("first_lane_L1_C1_xyz_m", LEGACY_FIRST_LANE)]
-    p1 = [float(v) for v in tp.get("last_lane_L4_C8_xyz_m", LEGACY_LAST_LANE)]
+    p0 = [float(v) for v in tp.get("first_lane_L1_C1_xyz_m", DEFAULT_FIRST_LANE)]
+    p1 = [float(v) for v in tp.get("last_lane_L4_C8_xyz_m", DEFAULT_LAST_LANE)]
 
     geometry_overrides = shelf.get("lane_geometry_overrides_m", {})
     resolved: Dict[str, Dict[str, Any]] = {}
@@ -148,41 +150,115 @@ def resolve_lanes(layout: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return resolved
 
 
-def migrate_lane_origins(data: Dict[str, Any]) -> None:
-    """旧配置以底板前沿中点为原点。沿各通道自身的 -X 平移半个净宽。"""
-    shelf = data["shelf"]
-    ll = shelf["lane_layout"]
-    origin = ll.get("origin", "front_bottom_center")
-    if origin == "front_bottom_left":
-        return
-    if origin != "front_bottom_center":
-        raise ValueError(f"未知的通道原点约定 {origin}")
-
-    half_width = float(shelf["lane_geometry_m"]["width_x"]) / 2
-    old_lanes = resolve_lanes(data)
-    refs = [
-        (ll["uniform_center"], "center_offset_m"),
-        (ll["two_point_anchors"], "first_lane_L1_C1_xyz_m"),
-        (ll["two_point_anchors"], "last_lane_L4_C8_xyz_m"),
-    ]
-    for block, key in refs:
-        block[key][0] = round(block[key][0] - half_width, 6)
-    # 有旋转微调时，局部 -X 在货架系里也可能包含 Y、Z 分量。
-    for key, lane in old_lanes.items():
-        rotation = rpy_deg_to_mat(lane["pose_in_shelf_base"]["rpy_deg"])
-        for i, axis in enumerate(("dx", "dy", "dz")):
-            correction = half_width * ((1 if i == 0 else 0) - rotation[i][0])
-            if abs(correction) > 1e-7:
-                override = ll["lane_overrides"].setdefault(key, {})
-                override[axis] = round(override.get(axis, 0) + correction, 6)
-    ll["origin"] = "front_bottom_left"
-
-
 def positive_length(value: Any, name: str) -> float:
     length = float(value)
     if not math.isfinite(length) or length <= 0:
         raise ValueError(f"{name} 必须是大于零的有限数值")
     return length
+
+
+def infer_front_grid(shelf: dict) -> Tuple[dict, bool]:
+    """从旧布局反推板厚、边距。返回 False 表示套用规则网格会改变已有测量。"""
+    ll = shelf["lane_layout"]
+    uc = ll["uniform_center"]
+    n, m = shelf["num_lanes_per_layer"], shelf["num_layers"]
+    w, h = (shelf["lane_geometry_m"][k] for k in ("width_x", "height_z"))
+    width, height = (shelf["outer_size_m"][k] for k in ("width_x", "height_z"))
+    px, pz = uc["pitch_x_m"], uc["pitch_z_m"]
+    cx, cy, cz = uc["center_offset_m"]
+    x, z = cx - (n-1)*px/2, cz - (m-1)*pz/2
+    flat = abs(cy + uc["front_y_m"]) < 1e-9
+    if ll["mode"] == "two_point_anchors":
+        first = ll["two_point_anchors"]["first_lane_L1_C1_xyz_m"]
+        last = ll["two_point_anchors"]["last_lane_L4_C8_xyz_m"]
+        x, y, z = first
+        flat = abs(y) < 1e-9 and (n == m == 1 or abs(last[1]) < 1e-9)
+        if n > 1:
+            px = (last[0] - x) / (n-1)
+        if m > 1:
+            pz = (last[2] - z) / (m-1)
+    values = {
+        "gap_x": px - w, "gap_z": pz - h,
+        "left": width/2 + x, "right": width/2 - (x + (n-1)*px + w),
+        "bottom": height/2 + z, "top": height/2 - (z + (m-1)*pz + h),
+    }
+    regular = (flat and min(values.values()) >= -1e-9 and not ll["layer_overrides"]
+               and not ll["lane_overrides"] and not shelf["lane_geometry_overrides_m"])
+    # 重叠或越界的旧布局只能给出初值，交由用户显式转换。
+    return {k: round(max(v, 0.0), 9) for k, v in values.items()}, regular
+
+
+def apply_front_grid(shelf: dict) -> None:
+    """由二维尺寸生成兼容旧读取器的外框、间距及左下内角网格。"""
+    ll = shelf["lane_layout"]
+    grid = ll["front_grid_m"]
+    for key, value in grid.items():
+        if key not in ("gap_x", "gap_z", "left", "right", "bottom", "top"):
+            raise ValueError(f"未知的正面尺寸 {key}")
+        grid[key] = float(value)
+        if not math.isfinite(grid[key]) or grid[key] < 0:
+            raise ValueError(f"{key} 必须是非负的有限数值")
+    gx, gz = grid["gap_x"], grid["gap_z"]
+    left, right = grid.get("left", gx), grid.get("right", gx)
+    bottom, top = grid.get("bottom", gz), grid.get("top", gz)
+    n, m = shelf["num_lanes_per_layer"], shelf["num_layers"]
+    w = positive_length(shelf["lane_geometry_m"]["width_x"], "净宽")
+    h = positive_length(shelf["lane_geometry_m"]["height_z"], "净高")
+    px, pz = w + gx, h + gz
+    width = left + n*w + (n-1)*gx + right
+    height = bottom + m*h + (m-1)*gz + top
+    shelf.setdefault("outer_size_m", {}).update(width_x=round(width, 9), height_z=round(height, 9))
+    x, z = left - width/2, bottom - height/2
+    ll["mode"] = "uniform_center"
+    ll["uniform_center"] = {
+        "pitch_x_m": round(px, 9), "pitch_z_m": round(pz, 9), "front_y_m": 0.0,
+        "center_offset_m": _round_list([(left-right-w)/2, 0, (bottom-top-h)/2], 9),
+    }
+    ll["two_point_anchors"] = {
+        "first_lane_L1_C1_xyz_m": _round_list([x, 0, z], 9),
+        "last_lane_L4_C8_xyz_m": _round_list([x+(n-1)*px, 0, z+(m-1)*pz], 9),
+    }
+    ll["layer_overrides"], ll["lane_overrides"] = {}, {}
+    shelf["lane_geometry_overrides_m"] = {}
+
+
+def tag_count(data: dict) -> int:
+    tags = data["apriltags"]
+    return len(tags["items"]) + len(tags.get("planar_items", []))
+
+
+def locator_detector() -> str:
+    """与 shelf_locator 中的 detect_apriltags 使用相同的后端选择顺序。"""
+    try:
+        from pupil_apriltags import Detector
+    except ImportError:
+        return "OpenCV"
+    return "pupil_apriltags"
+
+
+def marker_png(family: str, tag_id: int) -> bytes:
+    """生成定位器 OpenCV 字典中正向的黑框与编码，不含外侧白边。"""
+    try:
+        from cv2 import aruco, imencode
+    except ImportError as exc:
+        raise RuntimeError("显示实际码图需要带 aruco 模块的 OpenCV") from exc
+    if family not in ("tag16h5", "tag25h9", "tag36h10", "tag36h11"):
+        raise ValueError(f"不支持的 AprilTag 码族 {family}")
+    if family == "tag36h10" and locator_detector() == "pupil_apriltags":
+        raise ValueError("当前定位后端 pupil_apriltags 不支持 tag36h10")
+    dictionary = aruco.getPredefinedDictionary(getattr(aruco, "DICT_APRILTAG_" + family[3:]))
+    count = dictionary.bytesList.shape[0]
+    if not 0 <= tag_id < count:
+        raise ValueError(f"{family} 的 ID 范围是 0 到 {count-1}")
+    pixels = (dictionary.markerSize + 2) * 16
+    if hasattr(aruco, "generateImageMarker"):
+        marker = aruco.generateImageMarker(dictionary, tag_id, pixels)
+    else:
+        marker = aruco.drawMarker(dictionary, tag_id, pixels)
+    ok, encoded = imencode(".png", marker)
+    if not ok:
+        raise RuntimeError("生成 AprilTag 码图失败")
+    return encoded.tobytes()
 
 
 def normalize_and_resolve(raw_layout: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]:
@@ -198,16 +274,35 @@ def normalize_and_resolve(raw_layout: Dict[str, Any]) -> Tuple[Dict[str, Any], L
     cleaned_items: List[Dict[str, Any]] = []
     for item in raw_items:
         tid = int(item["id"])
-        if tid in seen_ids:
-            warnings.append(f"存在重复的 AprilTag ID={tid}，请确保每个 Tag ID 唯一。")
-        seen_ids.add(tid)
-        size_m = float(item.get("size_m", tags_block.get("default_size_m", 0.05)))
+        family = str(item.get("family", tags_block.get("default_family", "tag36h11")))
+        if family == "tag36h10" and locator_detector() == "pupil_apriltags":
+            warnings.append(f"Tag #{tid} 使用 tag36h10，需在 OpenCV 定位环境中保存并使用。")
+        if (family, tid) in seen_ids:
+            warnings.append(f"已知位姿标签 {family} 的 ID={tid} 重复，请核对。")
+        seen_ids.add((family, tid))
+        size_m = positive_length(item.get("size_m", tags_block.get("default_size_m", 0.05)), "黑框边长")
         if size_m <= 0.005 or size_m > 0.5:
             warnings.append(f"Tag #{tid} 尺寸 {size_m * 1000:.1f} mm 超出常规范围 (5~500 mm)。")
 
         t2s = item.get("tag_to_shelf_base")
         t_in_s = item.get("tag_in_shelf_base")
-        if t2s and "xyz_m" in t2s and "rpy_deg" in t2s:
+        if "front_rotation_cw_deg" in item:
+            angle = item["front_rotation_cw_deg"]
+            if isinstance(angle, bool) or angle not in (0, 90, 180, 270):
+                raise ValueError(f"Tag #{tid} 的正面顺时针角度必须为 0、90、180 或 270")
+            x, y, z = map(float, t_in_s["xyz_m"])
+            if not all(map(math.isfinite, (x, z))) or y != 0:
+                raise ValueError(f"Tag #{tid} 的中心必须位于货架 X–Z 正面")
+            detector = locator_detector()
+            if item.get("pose_detector", detector) != detector:
+                warnings.append(f"Tag #{tid} 已按当前定位后端 {detector} 重新换算朝向。")
+            item["pose_detector"] = detector
+            # 同一张 OpenCV 原图，定位器的 OpenCV 分支从左上角开始，
+            # pupil 分支经其现有角点重排后从右下角开始。
+            pitch = (angle + (180 if detector == "pupil_apriltags" else 0)) % 360
+            t_in_s_clean = {"xyz_m": _round_list([x, 0, z]), "rpy_deg": [90, pitch, 0]}
+            t2s_clean = invert_pose(t_in_s_clean["xyz_m"], t_in_s_clean["rpy_deg"])
+        elif t2s and "xyz_m" in t2s and "rpy_deg" in t2s:
             t2s_clean = {
                 "xyz_m": _round_list(t2s["xyz_m"]),
                 "rpy_deg": _round_list(t2s["rpy_deg"], 4),
@@ -223,9 +318,10 @@ def normalize_and_resolve(raw_layout: Dict[str, Any]) -> Tuple[Dict[str, Any], L
             raise ValueError(f"AprilTag #{tid} 缺少 tag_to_shelf_base 或 tag_in_shelf_base 字段")
 
         cleaned_items.append({
+            **item,
             "id": tid,
             "label": str(item.get("label", f"Tag_{tid}")),
-            "family": str(item.get("family", tags_block.get("default_family", "tag36h11"))),
+            "family": family,
             "size_m": round(size_m, 6),
             "tag_to_shelf_base": t2s_clean,
             "tag_in_shelf_base": t_in_s_clean,
@@ -233,62 +329,103 @@ def normalize_and_resolve(raw_layout: Dict[str, Any]) -> Tuple[Dict[str, Any], L
     cleaned_items.sort(key=lambda x: x["id"])
     tags_block["items"] = cleaned_items
 
-    # 2. 清理值为全 0 的稀疏微调，保持文件整洁
-    ll = data["shelf"]["lane_layout"]
-    for ov_key in ("layer_overrides", "lane_overrides"):
+    # 老定位器把 items 中每一项都当作已知刚体变换。未知编码朝向不可写入那里。
+    planar = tags_block.setdefault("planar_items", [])
+    for item in planar:
+        tid = item["id"]
+        if type(tid) is not int or tid < 0:
+            raise ValueError("AprilTag ID 必须是非负整数")
+        family = str(item.get("family", tags_block.get("default_family", "tag36h11")))
+        item["family"] = family
+        if (family, tid) in seen_ids:
+            raise ValueError(f"{family} 的 AprilTag ID={tid} 重复")
+        seen_ids.add((family, tid))
+        item["size_m"] = positive_length(item["size_m"], "黑框边长")
+        x, z = map(float, item["center_xz_m"])
+        if not all(map(math.isfinite, (x, z))):
+            raise ValueError(f"Tag #{tid} 的 X、Z 必须是有限数值")
+        item["center_xz_m"] = _round_list([x, z])
+    planar.sort(key=lambda item: (item["family"], item["id"]))
+    if planar:
+        tags_block["planar_mount"] = {
+            "frame": "shelf_base", "plane_y_m": 0.0, "outward_normal_xyz": [0, -1, 0],
+            "upright_xyz": [0, 0, 1], "allowed_in_plane_rotations_deg": [0, 90, 180, 270],
+        }
+    else:
+        tags_block.pop("planar_mount", None)
+
+    # 2. 校验行列数、原点约定并清理无效/越界的稀疏微调
+    shelf = data["shelf"]
+    ll = shelf["lane_layout"]
+    for key, default in (("num_layers", 4), ("num_lanes_per_layer", 8)):
+        count = float(shelf.get(key, default))
+        if not count.is_integer() or count < 1:
+            raise ValueError("货架的层数、列数必须是正整数")
+        shelf[key] = int(count)
+    origin = ll.get("origin", "front_bottom_left")
+    if origin != "front_bottom_left":
+        raise ValueError(f"仅支持 v2.0 front_bottom_left 通道原点约定，当前为 {origin!r}")
+    ll["origin"] = "front_bottom_left"
+    if "front_grid_m" in ll:
+        apply_front_grid(shelf)
+
+    valid_layers = {f"L{layer}" for layer in range(1, shelf["num_layers"] + 1)}
+    valid_lanes = {
+        f"L{layer}_C{lane}"
+        for layer in range(1, shelf["num_layers"] + 1)
+        for lane in range(1, shelf["num_lanes_per_layer"] + 1)
+    }
+    for ov_key, allowed in (("layer_overrides", valid_layers), ("lane_overrides", valid_lanes)):
         raw_ov = ll.get(ov_key) or {}
         cleaned_ov = {}
         for k, v in raw_ov.items():
-            if not isinstance(v, dict):
+            if str(k) not in allowed or not isinstance(v, dict):
                 continue
             vals = {fk: round(float(fv), 6) for fk, fv in v.items() if abs(float(fv)) > 1e-7}
             if vals:
                 cleaned_ov[str(k)] = vals
         ll[ov_key] = cleaned_ov
 
-    shelf = data["shelf"]
-    for key, default in (("num_layers", 4), ("num_lanes_per_layer", 8)):
-        shelf[key] = int(shelf.get(key, default))
-        if shelf[key] < 1:
-            raise ValueError("货架至少需要一层、一列通道")
     for block in ("outer_size_m", "lane_geometry_m"):
-        for axis in ("width_x", "depth_y", "height_z"):
+        axes = ["width_x", "height_z"]
+        if "depth_y" in shelf[block]:
+            axes.append("depth_y")
+        for axis in axes:
             shelf[block][axis] = positive_length(shelf[block][axis], f"{block}.{axis}")
     ll.setdefault("mode", "uniform_center")
     if ll["mode"] not in ("uniform_center", "two_point_anchors"):
         raise ValueError(f"未知的通道定位方式 {ll['mode']}")
     uniform = ll.setdefault("uniform_center", {})
-    uniform.setdefault("front_y_m", 0.0)
+    uniform["front_y_m"] = float(uniform.get("front_y_m", 0.0))
     for key, default in (("pitch_x_m", 0.112), ("pitch_z_m", 0.320)):
         uniform[key] = positive_length(uniform.get(key, default), key)
     anchors = ll.setdefault("two_point_anchors", {})
-    # 新旧文件都可以省略非活动模式。补齐时使用该文件自己的原点约定。
-    default_shift = shelf["lane_geometry_m"]["width_x"] / 2 if ll.get("origin") == "front_bottom_left" else 0
-    for block, key, (x, y, z) in (
-        (uniform, "center_offset_m", LEGACY_GRID_CENTER),
-        (anchors, "first_lane_L1_C1_xyz_m", LEGACY_FIRST_LANE),
-        (anchors, "last_lane_L4_C8_xyz_m", LEGACY_LAST_LANE),
+    for block, key, default_xyz in (
+        (uniform, "center_offset_m", DEFAULT_GRID_CENTER),
+        (anchors, "first_lane_L1_C1_xyz_m", DEFAULT_FIRST_LANE),
+        (anchors, "last_lane_L4_C8_xyz_m", DEFAULT_LAST_LANE),
     ):
-        block[key] = [float(v) for v in block.get(key, [x - default_shift, y, z])]
-    size_overrides = shelf.setdefault("lane_geometry_overrides_m", {})
-    for key, dims in size_overrides.items():
+        block[key] = [float(v) for v in block.get(key, default_xyz)]
+    raw_size_ov = shelf.get("lane_geometry_overrides_m") or {}
+    size_overrides: Dict[str, Dict[str, float]] = {}
+    for key, dims in raw_size_ov.items():
+        if str(key) not in valid_lanes or not isinstance(dims, dict):
+            continue
+        cleaned_dims: Dict[str, float] = {}
         for axis in dims:
             if axis not in ("width_x", "height_z"):
                 raise ValueError(f"{key} 不支持尺寸 {axis}")
-            dims[axis] = positive_length(dims[axis], f"{key}.{axis}")
+            cleaned_dims[axis] = positive_length(dims[axis], f"{key}.{axis}")
+        if cleaned_dims:
+            size_overrides[str(key)] = cleaned_dims
+    shelf["lane_geometry_overrides_m"] = size_overrides
 
-    migrate_lane_origins(data)
     convention = data.setdefault("coordinate_convention", {})
+    convention.setdefault("shelf_base", "货架正面外框几何中心：+X 向右，+Y 向里，+Z 向上")
     convention["lane_frame"] = "通道开口前沿左下内角：+X 向右，+Y 向里，+Z 向上"
-    convention.pop("box_frame", None)
-    data.pop("box_slots", None)
-    if data.get("description") == "EX001 4层×8通道×宽3高1-3(9格)咖啡盒货架相对位姿配置":
-        data["description"] = "EX001 货架、通道与 AprilTag 实测标注"
-    if data.get("schema_version") == "1.0":
-        data["schema_version"] = "2.0"
+    data["schema_version"] = "2.0"
     lanes = resolve_lanes(data)
-    data.setdefault("resolved", {}).pop("box_slots", None)
-    data["resolved"]["lanes"] = lanes
+    data.setdefault("resolved", {})["lanes"] = lanes
 
     outer = shelf["outer_size_m"]
     for key, lane in lanes.items():
@@ -309,8 +446,11 @@ def normalize_and_resolve(raw_layout: Dict[str, Any]) -> Tuple[Dict[str, Any], L
 def dump_layout_yaml(data: Dict[str, Any]) -> str:
     header = (
         "# ==============================================================================\n"
-        "# EX001 货架实测标注文件（coffee_shelf_layout.yaml）\n"
-        "# 由 shelf_layout_tool.py 校验并写入；resolved 段为自动展开结果，请勿与上方参数手工改偏。\n"
+        "# 货架正面实测标注（单位 m）\n"
+        "# front_grid_m 给出开口间的板厚与可选边距，resolved.lanes 为生成的通道坐标。\n"
+        "# apriltags.items 保存已确定贴法的标签位姿，供 ShelfLocator 读取。\n"
+        "# front_rotation_cw_deg 是面对货架时，相对 OpenCV 正向码图的顺时针角度。\n"
+        "# planar_items 中的旧标注可在编辑器内补选朝向。\n"
         "# ==============================================================================\n\n"
     )
     body = yaml.safe_dump(
@@ -323,10 +463,13 @@ def dump_layout_yaml(data: Dict[str, Any]) -> str:
     return header + body
 
 
-def load_layout_file(path: Path) -> Dict[str, Any]:
+def read_layout(path: Path) -> Tuple[Dict[str, Any], List[str]]:
     with path.open("r", encoding="utf-8") as f:
-        raw = yaml.safe_load(f) or {}
-    data, _ = normalize_and_resolve(raw)
+        return normalize_and_resolve(yaml.safe_load(f) or {})
+
+
+def load_layout_file(path: Path) -> Dict[str, Any]:
+    data, _ = read_layout(path)
     return data
 
 
@@ -406,12 +549,19 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .field { min-width:0; font-size:12px; color:var(--muted); }
   .field input, .field select { width:100%; padding:6px 8px; font-size:14px; color:var(--text); font-variant-numeric:tabular-nums; }
   input:invalid { border-color:#ac4d32; }
-  .grid2, .grid3, .mode-switch { display:grid; gap:8px; }
-  .grid2, .mode-switch { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .grid3 { grid-template-columns:repeat(3,minmax(0,1fr)); }
-  .mode-btn { padding:6px; border:1px solid var(--border); border-radius:5px; cursor:pointer; font-size:12px; }
-  .mode-btn.active, .tag-item.selected { border-color:var(--accent); background:#eef6f4; }
-  .tag-item { border:1px solid var(--border); border-radius:5px; padding:8px; cursor:pointer; }
+  fieldset { border:0; padding:0; margin:0; min-width:0; }
+  .grid2 { display:grid; gap:8px; }
+  .grid2 { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .tag-item { border:1px solid var(--border); border-radius:5px; padding:8px; }
+  .tag-head { flex-wrap:wrap; gap:4px; }
+  .tag-item p { overflow-wrap:anywhere; }
+  .tag-angles { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+  .tag-angle { display:grid; justify-items:center; gap:5px; padding:8px 4px; border:2px solid var(--border); border-radius:6px; cursor:pointer; }
+  .tag-angle:has(input:checked) { border-color:var(--accent); background:#eef7f5; }
+  .tag-angle img { width:100%; max-width:74px; background:white; padding:4px; image-rendering:pixelated; }
+  .tag-angle span { display:flex; align-items:center; gap:3px; font-size:12px; }
+  .main-svg [data-lane] { cursor:pointer; }
+  .main-svg.placing, .main-svg.placing [data-lane] { cursor:crosshair; }
   .warn-banner { display:none; background:#fff4dc; color:#714b12; font-size:13px; padding:7px 16px; }
   .warn-banner.show { display:block; }
   .modal-mask { display:none; position:fixed; inset:0; background:#172a3066; z-index:10; padding:15px; align-items:center; justify-content:center; }
@@ -459,19 +609,17 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <h2>货架正视图 <small class="units">X–Z · mm</small></h2>
         <div class="view-controls">
           <details><summary>图层</summary><div class="layers">
-            <label><input id="show-pitch" type="checkbox" checked> 间距标尺</label>
+            <label><input id="show-pitch" type="checkbox"> 间距标尺</label>
             <label><input id="show-grid" type="checkbox"> 100 mm 网格</label>
           </div></details>
-          <select id="view-scale" aria-label="货架显示比例">
-            <option value="diagram">横向示意图</option><option value="measured">实测比例</option>
-          </select>
+
         </div>
       </div>
-      <svg id="svg-shelf" class="main-svg" aria-label="货架正面，点击开口选择通道"></svg>
+      <svg id="svg-shelf" class="main-svg" aria-label="货架正面，点击开口选择通道，AprilTag 页可点选标签中心"></svg>
       <div class="legend">
         <span><b>lane_base</b>　选中通道前沿左下内角</span>
         <span><strong>shelf_base</strong>　货架正面几何中心</span>
-        <span>+X 向右，+Z 向上，⊗ +Y 向里</span><span id="tag-legend" class="hidden">棕色为所选 Tag 坐标系，⊙ 朝外</span>
+        <span>+X 向右，+Z 向上，⊗ +Y 向里</span><span id="tag-legend" class="hidden">点击标签可编辑贴法</span>
       </div>
       <section class="selection">
         <div><h3 id="selected-key"></h3><p class="hint">左下内角相对货架中心 · mm</p><p id="detail-readout" class="coords"></p></div>
@@ -485,171 +633,83 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <button class="tab" data-tab="summary">坐标表</button>
       </div>
       <div id="tab-shelf" class="tab-body">
-        <section class="card">
-          <div class="card-title"><h3>通道开口</h3><select id="lane-select" aria-label="选择测量通道"></select></div>
-          <p class="hint">在前沿量两内壁间的净宽、底板到顶板的净高。留空沿用通用值。</p>
-          <div class="grid2">
-            <label class="field">净宽 X · mm<input id="in-current-w" type="number" step="any" min="0.001"></label>
-            <label class="field">净高 Z · mm<input id="in-current-h" type="number" step="any" min="0.001"></label>
-          </div>
-          <button id="reset-size" class="sm">使用通用净尺寸</button>
-        </section>
-        <section class="card">
-          <div class="card-title"><h3>通道 base 间距</h3>
-            <select id="layout-mode" aria-label="通道定位方式"><option value="uniform_center">按相邻间距</option><option value="two_point_anchors">按首尾原点</option></select>
-          </div>
-          <div id="pane-uniform">
-            <p class="hint">横向量同一层相邻两列的左下内角，竖向量同一列相邻两层的左下内角。每个方向填一次。</p>
+        <div id="legacy-grid" class="card hidden">
+          <p>原文件含单格微调、非共面通道或相互冲突的尺寸。当前图保留原测量。</p>
+          <button id="convert-grid">用通用净尺寸重建规则网格</button>
+        </div>
+        <fieldset id="grid-fields">
+          <section class="card">
+            <h3>规则网格</h3>
             <div class="grid2">
-              <label class="field">相邻列横距 X · mm<input id="in-pitch-x" type="number" step="any" min="0.001"></label>
-              <label class="field">相邻层竖距 Z · mm<input id="in-pitch-z" type="number" step="any" min="0.001"></label>
+              <label class="field">层数<input id="in-num-layers" type="number" step="1" min="1" max="20" required></label>
+              <label class="field">每层列数<input id="in-num-lanes" type="number" step="1" min="1" max="30" required></label>
+              <label class="field">通道净宽 · mm<input id="in-lane-w" type="number" step="any" min="0.001" required></label>
+              <label class="field">通道净高 · mm<input id="in-lane-h" type="number" step="any" min="0.001" required></label>
+              <label class="field">列间隔板厚 · mm<input id="in-gap-x" type="number" step="any" min="0" required></label>
+              <label class="field">层间板厚 · mm<input id="in-gap-z" type="number" step="any" min="0" required></label>
             </div>
-          </div>
-          <p id="pane-anchors" class="hint hidden">填写首尾两个通道的原点，中间各列、各层按等距推算。</p>
-          <span class="hint">L1_C1 左下内角相对货架中心 · mm（微调前）</span>
-          <div class="grid3">
-            <label class="field">X 向右<input id="in-p0-x" type="number" step="any"></label>
-            <label class="field">Y 向里<input id="in-p0-y" type="number" step="any"></label>
-            <label class="field">Z 向上<input id="in-p0-z" type="number" step="any"></label>
-          </div>
-          <div id="last-anchor" class="hidden"><span id="last-label" class="hint"></span>
-            <div class="grid3">
-              <label class="field">X 向右<input id="in-p1-x" type="number" step="any"></label>
-              <label class="field">Y 向里<input id="in-p1-y" type="number" step="any"></label>
-              <label class="field">Z 向上<input id="in-p1-z" type="number" step="any"></label>
+            <p class="hint">净宽、净高量开口内沿。板厚量相邻开口两条内沿之间的距离。</p>
+          </section>
+          <details id="margins"><summary>外框边距 · 可选</summary><div class="card">
+            <p class="hint">从货架外沿量到最近开口内沿。留空时，左右沿用列间隔板厚，上下沿用层间板厚。</p>
+            <div class="grid2">
+              <label class="field">左 · mm<input id="edge-left" type="number" step="any" min="0"></label>
+              <label class="field">右 · mm<input id="edge-right" type="number" step="any" min="0"></label>
+              <label class="field">下 · mm<input id="edge-bottom" type="number" step="any" min="0"></label>
+              <label class="field">上 · mm<input id="edge-top" type="number" step="any" min="0"></label>
             </div>
-            <button id="sync-anchors" class="sm">从间距模式带入首尾原点</button>
-          </div>
+          </div></details>
+        </fieldset>
+        <section class="card">
+          <h3>货架外框</h3><p id="outer-readout" class="coords"></p>
+          <label class="field">查看通道<select id="lane-select"></select></label>
         </section>
-        <details><summary>通用净尺寸与货架外框</summary><div class="card">
-          <p class="hint">通用净尺寸用于尚未单独填写的通道。所有尺寸均为 mm。</p>
-          <div class="grid3">
-            <label class="field">通道净宽 X<input id="in-lane-w" type="number" step="any" min="0.001"></label>
-            <label class="field">通道深 Y<input id="in-lane-d" type="number" step="any" min="0.001"></label>
-            <label class="field">通道净高 Z<input id="in-lane-h" type="number" step="any" min="0.001"></label>
-          </div>
-          <div class="grid3">
-            <label class="field">货架长 X<input id="in-outer-w" type="number" step="any" min="0.001"></label>
-            <label class="field">货架深 Y<input id="in-outer-d" type="number" step="any" min="0.001"></label>
-            <label class="field">货架高 Z<input id="in-outer-h" type="number" step="any" min="0.001"></label>
-          </div>
-          <button id="center-grid" class="sm">按通用净高将各层上下居中</button>
-        </div></details>
-        <details><summary>层与通道位置微调</summary><div class="card">
-          <p class="hint">整层 <span id="ov-layer-label"></span> 的偏移 · mm</p>
-          <div class="grid3"><label class="field">ΔX<input id="in-lov-x" type="number" step="any"></label> <label class="field">ΔY<input id="in-lov-y" type="number" step="any"></label> <label class="field">ΔZ<input id="in-lov-z" type="number" step="any"></label></div>
-          <p class="hint">单通道 <span id="ov-lane-label"></span> 的偏移 · mm</p>
-          <div class="grid3"><label class="field">ΔX<input id="in-cov-x" type="number" step="any"></label> <label class="field">ΔY<input id="in-cov-y" type="number" step="any"></label> <label class="field">ΔZ<input id="in-cov-z" type="number" step="any"></label></div>
-          <button id="btn-clear-lane-ov" class="sm">清除当前层和通道的微调</button>
-        </div></details>
       </div>
-            <div id="tab-tags" class="tab-body hidden">
-        <div class="card">
-          <div class="card-title">
-            <span>已标注（<span id="tag-count">0</span> 个）</span>
-            <button id="btn-add-tag" class="primary sm">+ 添加 AprilTag</button>
-          </div>
-          <div class="hint">
-            从货架正面中心量到标签黑框中心，输入 X、Y、Z 和贴放角度。
-          </div>
+      <div id="tab-tags" class="tab-body hidden">
+        <section class="card">
+          <div class="card-title"><h3>AprilTag（<span id="tag-count">0</span>）</h3>
+            <button id="btn-add-tag">＋ 添加</button></div>
+          <p class="hint">在正视图点选黑框中心，或输入实测 X、Z，再选择与实物一致的码图。</p>
           <div id="tag-list" class="tag-list"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-title">多 Tag 融合策略</div>
-          <div class="grid2">
-            <div class="field">
-              <label>默认码族 Family</label>
-              <select id="in-tag-family">
-                <option value="tag36h11">tag36h11（推荐）</option>
-                <option value="tag25h9">tag25h9</option>
-                <option value="tag16h5">tag16h5</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>默认黑框边长 (mm)</label>
-              <input id="in-tag-default-size" type="number" min="0.001" step="any" />
-            </div>
-          </div>
-          <div class="field">
-            <label>多 Tag 同框融合算法</label>
-            <select id="in-fusion-strategy">
-              <option value="multi_tag_pnp">multi_tag_pnp（多Tag角点联合PnP，精度最高）</option>
-              <option value="weighted_se3_average">weighted_se3_average（按像素面积加权SE3融合）</option>
-            </select>
-          </div>
-        </div>
+          <p class="hint" id="locator-detector"></p>
+        </section>
       </div>
-
-
       <div id="tab-summary" class="tab-body hidden">
-        <section class="card"><h3>通道原点相对货架中心 · mm</h3>
-          <table><thead><tr><th>通道</th><th>X 向右</th><th>Y 向里</th><th>Z 向上</th></tr></thead><tbody id="tbl-lanes"></tbody></table>
+        <section class="card"><h3>通道左下内角 · mm</h3>
+          <table><thead><tr><th>通道</th><th>X 向右</th><th>Z 向上</th></tr></thead><tbody id="tbl-lanes"></tbody></table>
         </section>
       </div>
     </aside>
   </div>
 
-  <!-- Modal 1: Add / Edit AprilTag -->
   <div id="modal-tag" class="modal-mask">
-    <div class="modal" style="max-width:560px;">
-      <div class="modal-head">
-        <span id="modal-tag-title">添加 AprilTag 并标注到货架</span>
-        <button id="btn-close-tag-modal" class="sm">✕</button>
-      </div>
+    <form id="tag-form" class="modal" style="max-width:460px">
+      <div class="modal-head"><span id="modal-tag-title"></span>
+        <button type="button" id="btn-close-tag-modal" aria-label="关闭">✕</button></div>
       <div class="modal-body">
         <div class="grid2">
-          <div class="field"><label>AprilTag ID (整数)</label><input id="mt-id" type="number" step="1" min="0" /></div>
-          <div class="field"><label>位置备注名称</label><input id="mt-label" type="text" placeholder="如：左上横梁 / 右下立柱" /></div>
-          <div class="field">
-            <label>码族 Family</label>
-            <select id="mt-family">
-              <option value="tag36h11">tag36h11</option>
-              <option value="tag25h9">tag25h9</option>
-              <option value="tag16h5">tag16h5</option>
-            </select>
-          </div>
-          <div class="field"><label>黑框边长 size (mm)</label><input id="mt-size" type="number" step="1" min="10" /></div>
+          <label class="field">码族<select id="mt-family">
+            <option>tag36h11</option><option>tag25h9</option><option>tag16h5</option><option value="tag36h10">tag36h10</option>
+          </select></label>
+          <label class="field">Tag ID<input id="mt-id" type="number" min="0" step="1" required></label>
         </div>
-
-        <div class="card">
-          <div class="card-title">测量参考系</div>
-          <div class="mode-switch">
-            <div class="mode-btn active" data-tinput="shelf_to_tag">Tag 相对货架</div>
-            <div class="mode-btn" data-tinput="tag_to_shelf">货架相对 Tag</div>
-          </div>
-
-          <div id="mt-preset-row" style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-            <span class="hint">贴法预设：</span>
-            <button type="button" class="sm" data-preset="front_upright">平贴货架正面(正立)</button>
-            <button type="button" class="sm" data-preset="front_cw90">正面顺时针90°</button>
-            <button type="button" class="sm" data-preset="front_ccw90">正面逆时针90°</button>
-            <button type="button" class="sm" data-preset="front_180">正面倒贴180°</button>
-          </div>
-
-          <div id="mt-input-hint" class="hint"></div>
-          <div class="grid3">
-            <div class="field"><label id="mt-lx">X (mm)</label><input id="mt-x" type="number" step="1" /></div>
-            <div class="field"><label id="mt-ly">Y (mm)</label><input id="mt-y" type="number" step="1" /></div>
-            <div class="field"><label id="mt-lz">Z (mm)</label><input id="mt-z" type="number" step="1" /></div>
-          </div>
-          <div class="grid3">
-            <div class="field"><label>Roll (°)</label><input id="mt-r" type="number" step="0.5" /></div>
-            <div class="field"><label>Pitch (°)</label><input id="mt-p" type="number" step="0.5" /></div>
-            <div class="field"><label>Yaw (°)</label><input id="mt-yw" type="number" step="0.5" /></div>
-          </div>
+        <fieldset><legend>面对货架，选择与实物一致的图案</legend>
+          <div id="tag-angles" class="tag-angles"></div>
+          <p id="tag-edit-note" class="hint" role="status"></p>
+        </fieldset>
+        <div class="grid2">
+          <label class="field">黑框边长 · mm<input id="mt-size" type="number" min="0.001" step="any" required></label>
+          <label class="field">位置备注<input id="mt-label" type="text" placeholder="例如：左上横梁"></label>
         </div>
-
-        <div class="card">
-          <div class="card-title">双向位姿</div>
-          <div id="mt-preview" class="mono" style="font-size:11.5px; line-height:1.6;"></div>
+        <h3>黑框中心相对货架中心</h3>
+        <div class="grid2">
+          <label class="field">X 向右 · mm<input id="mt-x" type="number" step="any" required></label>
+          <label class="field">Z 向上 · mm<input id="mt-z" type="number" step="any" required></label>
         </div>
       </div>
-      <div class="modal-foot">
-        <button id="btn-cancel-tag">取消</button>
-        <button id="btn-confirm-tag" class="primary">确认标注到货架</button>
-      </div>
-    </div>
+      <div class="modal-foot"><button type="button" id="btn-cancel-tag">取消</button>
+        <button type="submit" class="primary" id="btn-confirm-tag">保存标注</button></div>
+    </form>
   </div>
 
   <!-- Modal 2: Confirm Save to YAML File -->
@@ -662,7 +722,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <div class="modal-body">
         <div id="ms-summary" class="hint" style="color:var(--text);"></div>
         <div id="ms-warnings" class="warn-banner" style="border-radius:8px; border:1px solid rgba(251,191,36,.45);"></div>
-        <div class="hint">每次写入前备份上一版为 <code>.bak</code>。首次转换旧文件时，旧咖啡盒槽位随原文件备份，新版保存货架、通道与 AprilTag。</div>
+        <div class="hint">确认写入前会将磁盘上的原文件备份为 <code>.bak</code>。</div>
         <pre id="ms-yaml" class="yaml-preview"></pre>
       </div>
       <div class="modal-foot">
@@ -675,26 +735,254 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div id="toast" class="toast"></div>
 
 <script>
-// ============================================================================
-// 状态与精确 SE(3) 数学（与 Python 后端 100% 一致）
-// ============================================================================
-let layout = null;
-let targetFilePath = "";
-let isDirty = false;
-let selLayer = 1;
-let selLane = 1;
-let selTagId = null;
+// 服务端统一计算正视图、坐标表与 YAML 使用的几何。
+const $ = id => document.getElementById(id);
+const mm = m => +(m * 1000).toFixed(3);
+const metres = input => +(input.valueAsNumber / 1000).toFixed(9);
+const edges = ["left", "right", "bottom", "top"];
+let layout, grid, view, filePath, detector, dirty = false;
+let selectedLane = "L1_C1", tab = "shelf", editingTag = null;
+let angleRequest = 0, previewImageUrl;
+let revision = 0, timer;
+let previewBody;
 
-// Tag modal state
-let editingOldTagId = null;
-let tagInputMode = "shelf_to_tag"; // "shelf_to_tag" | "tag_to_shelf"
+function setDirty(value) {
+  dirty = value;
+  $("hdr-dirty").textContent = dirty ? "有未保存修改" : "已同步";
+  $("hdr-dirty").classList.toggle("dirty", dirty);
+}
 
-const $ = (id) => document.getElementById(id);
-const mm = (m) => +(Number(m) * 1000).toFixed(3);
-const toM = (valMm) => +(Number(valMm || 0) / 1000).toFixed(6);
-const fmtMm = (m) => `${(Number(m) * 1000).toFixed(1)}`;
+function showToast(message, error = false) {
+  const toast = $("toast");
+  toast.textContent = message;
+  toast.classList.toggle("err", error);
+  toast.style.display = "block";
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => toast.style.display = "none", 3600);
+}
 
+function banner(message) {
+  $("warn-banner").textContent = message;
+  $("warn-banner").classList.toggle("show", Boolean(message));
+}
 
+async function api(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: {"Content-Type": "application/json"}, body
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || response.statusText);
+  return result;
+}
+
+function showTab(name) {
+  tab = name;
+  document.querySelectorAll(".tab").forEach(button => {
+    const active = button.dataset.tab === name;
+    button.classList.toggle("active", active);
+    $("tab-" + button.dataset.tab).classList.toggle("hidden", !active);
+  });
+  $("svg-shelf").classList.toggle("placing", name === "tags");
+}
+
+function edgeDefaults() {
+  for (const edge of edges) {
+    $("edge-" + edge).placeholder = mm(grid[edge === "left" || edge === "right" ? "gap_x" : "gap_z"]);
+  }
+}
+
+function acceptLayout(result) {
+  ++revision;
+  clearTimeout(timer);
+  layout = result.layout;
+  detector = result.tag_detector;
+  $("locator-detector").textContent = "当前定位后端 · " + detector;
+  $("mt-family").querySelector('option[value="tag36h10"]').disabled = detector === "pupil_apriltags";
+  const sh = layout.shelf;
+  const model = sh.lane_layout.front_grid_m;
+  grid = model || result.grid;
+  const regular = Boolean(model) || result.regular;
+  $("legacy-grid").classList.toggle("hidden", regular);
+  $("grid-fields").disabled = !regular;
+  $("in-num-layers").value = sh.num_layers;
+  $("in-num-lanes").value = sh.num_lanes_per_layer;
+  $("in-lane-w").value = mm(sh.lane_geometry_m.width_x);
+  $("in-lane-h").value = mm(sh.lane_geometry_m.height_z);
+  $("in-gap-x").value = mm(grid.gap_x);
+  $("in-gap-z").value = mm(grid.gap_z);
+  for (const edge of edges) $("edge-" + edge).value = grid[edge] == null ? "" : mm(grid[edge]);
+  edgeDefaults();
+  filePath = result.file_path;
+  $("hdr-filepath").textContent = filePath.split("/").pop();
+  $("hdr-filepath").title = filePath;
+  const lanes = layout.resolved.lanes;
+  delete layout.resolved.lanes;
+  acceptGeometry(sh, lanes);
+  renderTagList();
+  banner((result.warnings || []).join("　"));
+  setDirty(false);
+}
+
+function acceptGeometry(shelf, lanes) {
+  view = {shelf, lanes};
+  if (!lanes[selectedLane]) selectedLane = "L1_C1";
+  $("lane-select").replaceChildren(...Object.keys(lanes).map(key => new Option(key, key)));
+  $("lane-select").value = selectedLane;
+  $("outer-readout").textContent = `宽 ${mm(shelf.outer_size_m.width_x)} mm　高 ${mm(shelf.outer_size_m.height_z)} mm`;
+  $("tbl-lanes").innerHTML = Object.entries(lanes).map(([key, lane]) => {
+    const [x,,z] = lane.pose_in_shelf_base.xyz_m;
+    return `<tr><td>${key}</td><td>${mm(x)}</td><td>${mm(z)}</td></tr>`;
+  }).join("");
+  renderView();
+}
+
+function scheduleGeometry() {
+  setDirty(true);
+  const requested = ++revision;
+  clearTimeout(timer);
+  if ($("grid-fields").querySelector("input:invalid")) return;
+  layout.shelf.lane_layout.front_grid_m = grid;
+  timer = setTimeout(async () => {
+    try {
+      const result = await api("/api/resolve", JSON.stringify(layout));
+      if (revision !== requested) return;
+      acceptGeometry(result.shelf, result.lanes);
+      banner(result.warnings.join("　"));
+    } catch (e) {
+      if (revision === requested) banner(e.message);
+    }
+  }, 50);
+}
+
+const allTags = () => [...layout.apriltags.planar_items, ...layout.apriltags.items];
+const tagCenter = item => item.center_xz_m || [item.tag_in_shelf_base.xyz_m[0], item.tag_in_shelf_base.xyz_m[2]];
+const markerUrl = (family, id) => "/api/marker?" + new URLSearchParams({family, id});
+
+function mountedAngle(item) {
+  if (item?.front_rotation_cw_deg != null) return item.front_rotation_cw_deg;
+  const pose = item?.tag_in_shelf_base;
+  if (!pose || Math.abs(pose.xyz_m[1]) > 1e-6) return null;
+  const R = rpyDegToMat(pose.rpy_deg);
+  if (Math.hypot(R[0][2], R[1][2]+1, R[2][2]) > 1e-5) return null;
+  const degrees = Math.atan2(-R[2][0], R[0][0]) * 180 / Math.PI;
+  const quarter = Math.round(degrees / 90) * 90;
+  const offset = detector === "pupil_apriltags" ? 180 : 0;
+  return Math.abs(degrees-quarter) < .001 ? (quarter+offset+360)%360 : null;
+}
+
+async function refreshAngles() {
+  const request = ++angleRequest;
+  const family = $("mt-family").value, id = $("mt-id").valueAsNumber;
+  const choices = $("tag-angles"), note = $("tag-edit-note");
+  choices.replaceChildren();
+  if (previewImageUrl) URL.revokeObjectURL(previewImageUrl);
+  $("btn-confirm-tag").disabled = true;
+  if (!$("mt-id").validity.valid) {
+    note.textContent = "请输入有效的标签 ID。";
+    return;
+  }
+  note.textContent = "正在读取码图…";
+  try {
+    const response = await fetch(markerUrl(family, id));
+    if (!response.ok) throw new Error((await response.json()).error);
+    const blob = await response.blob();
+    if (request !== angleRequest) return;
+    previewImageUrl = URL.createObjectURL(blob);
+    const previous = editingTag?.family === family && editingTag.id === id ? mountedAngle(editingTag) : null;
+    for (const angle of [0, 90, 180, 270]) {
+      const label = document.createElement("label");
+      label.className = "tag-angle";
+      label.innerHTML = `<img alt=""><span><input type="radio" name="angle" value="${angle}" required>${angle}°</span>`;
+      const image = label.querySelector("img");
+      image.src = previewImageUrl;
+      image.style.transform = `rotate(${angle}deg)`;
+      label.querySelector("input").checked = angle === previous;
+      choices.append(label);
+    }
+    note.textContent = editingTag?.tag_in_shelf_base && mountedAngle(editingTag) === null
+      ? "此标签已有三维位姿。选择图案并确认后会按货架正面平贴保存。" : "角度从左图开始，按顺时针计。";
+    $("btn-confirm-tag").disabled = false;
+  } catch (e) {
+    if (request === angleRequest) note.textContent = e.message || "未能读取码图";
+  }
+}
+
+function renderTagList() {
+  const items = allTags();
+  $("tag-count").textContent = items.length;
+  const list = $("tag-list");
+  list.replaceChildren();
+  for (const item of items) {
+    const card = document.createElement("div");
+    card.className = "tag-item";
+    card.innerHTML = '<div class="tag-head"><strong></strong><button class="sm edit">编辑</button><button class="sm danger">删除</button></div><p></p><small></small>';
+    card.querySelector("strong").textContent = `${item.family} #${item.id}`;
+    const [x,z] = tagCenter(item).map(mm);
+    card.querySelector("p").textContent = `X ${x}　Z ${z}　边长 ${mm(item.size_m)} mm`;
+    const angle = mountedAngle(item);
+    const orientation = angle !== null ? `平贴 · 顺时针 ${angle}°` : (item.center_xz_m ? "待选朝向" : "已有三维位姿");
+    card.querySelector("small").textContent = [item.label, orientation].filter(Boolean).join(" · ");
+    card.querySelector(".edit").onclick = () => openTag(item);
+    card.querySelector(".danger").onclick = () => {
+      removeTag(item);
+      setDirty(true);
+      renderTagList();
+      renderView();
+    };
+    list.append(card);
+  }
+}
+
+function removeTag(item) {
+  const tags = layout.apriltags;
+  const list = item.center_xz_m ? tags.planar_items : tags.items;
+  list.splice(list.indexOf(item), 1);
+}
+
+function openTag(item = null, point = null) {
+  editingTag = item;
+  const tags = layout.apriltags;
+  const family = item?.family || tags.default_family || "tag36h11";
+  let next = 0;
+  const used = new Set(allTags().filter(t => t.family === family).map(t => t.id));
+  while (used.has(next)) ++next;
+  $("modal-tag-title").textContent = item ? `编辑 Tag #${item.id}` : "添加 AprilTag";
+  $("mt-id").value = item?.id ?? next;
+  const select = $("mt-family");
+  if (![...select.options].some(option => option.value === family)) select.add(new Option(family, family));
+  select.value = family;
+  $("mt-size").value = mm(item?.size_m ?? tags.default_size_m ?? 0.05);
+  $("mt-label").value = item?.label || "";
+  const center = point || (item && tagCenter(item));
+  $("mt-x").value = center ? mm(center[0]) : "";
+  $("mt-z").value = center ? mm(center[1]) : "";
+  $("modal-tag").classList.add("show");
+  refreshAngles();
+}
+
+function confirmTag(event) {
+  event.preventDefault();
+  const family = $("mt-family").value, id = $("mt-id").valueAsNumber;
+  if (allTags().some(t => t !== editingTag && t.family === family && t.id === id)) {
+    showToast(`${family} 中已有 ID ${id}`, true);
+    return;
+  }
+  const choice = $("tag-angles").querySelector("input:checked");
+  if (!choice) { showToast("请选择与实物一致的图案", true); return; }
+  const item = {
+    ...editingTag, family, id, size_m: metres($("mt-size")), label: $("mt-label").value.trim(),
+    front_rotation_cw_deg: Number(choice.value),
+    tag_in_shelf_base: {xyz_m: [metres($("mt-x")), 0, metres($("mt-z"))]}
+  };
+  delete item.center_xz_m;
+  delete item.tag_to_shelf_base;  // 服务端从本次所选位姿重新计算逆变换。
+  if (editingTag) removeTag(editingTag);
+  layout.apriltags.items.push(item);
+  $("modal-tag").classList.remove("show");
+  setDirty(true);
+  renderTagList();
+  renderView();
+}
 function rpyDegToMat(rpy) {
   const [r, p, y] = rpy.map(a => Number(a) * Math.PI / 180);
   const cr = Math.cos(r), sr = Math.sin(r);
@@ -707,250 +995,6 @@ function rpyDegToMat(rpy) {
   ];
 }
 
-function matToRpyDeg(R) {
-  const sy = Math.max(-1, Math.min(1, -R[2][0]));
-  const pitch = Math.asin(sy);
-  let roll, yaw;
-  if (Math.abs(Math.abs(sy) - 1) < 1e-7) {
-    roll = 0;
-    yaw = Math.atan2(-R[0][1], R[1][1]);
-  } else {
-    roll = Math.atan2(R[2][1], R[2][2]);
-    yaw = Math.atan2(R[1][0], R[0][0]);
-  }
-  return [roll, pitch, yaw].map(v => +(v * 180 / Math.PI).toFixed(3));
-}
-
-function invertPose(xyz, rpy) {
-  const R = rpyDegToMat(rpy);
-  const Rt = [0,1,2].map(i => [0,1,2].map(j => R[j][i]));
-  const t = xyz.map(Number);
-  const tinv = [0,1,2].map(i => -(Rt[i][0]*t[0] + Rt[i][1]*t[1] + Rt[i][2]*t[2]));
-  return {
-    xyz_m: tinv.map(v => +v.toFixed(6)),
-    rpy_deg: matToRpyDeg(Rt)
-  };
-}
-
-function showToast(msg, isErr = false) {
-  const t = $("toast");
-  t.textContent = msg;
-  t.className = isErr ? "toast err" : "toast";
-  t.style.display = "block";
-  clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => { t.style.display = "none"; }, 3200);
-}
-
-function setDirty(flag) {
-  isDirty = flag;
-  const b = $("hdr-dirty");
-  if (flag) {
-    b.textContent = "有未保存修改";
-    b.className = "badge dirty";
-  } else {
-    b.textContent = "已同步";
-    b.className = "badge clean";
-  }
-}
-
-// ============================================================================
-// 客户端通道位姿，与 Python 相同的网格和微调约定
-// ============================================================================
-function computeLanes(cfg) {
-  const sh = cfg.shelf;
-  const nL = sh.num_layers || 4;
-  const nC = sh.num_lanes_per_layer || 8;
-  const ll = sh.lane_layout;
-  const mode = ll.mode || "uniform_center";
-  const uc = ll.uniform_center;
-  const tp = ll.two_point_anchors;
-  const lOv = ll.layer_overrides || {};
-  const cOv = ll.lane_overrides || {};
-
-  const out = {};
-  for (let l = 1; l <= nL; l++) {
-    const lov = lOv[`L${l}`] || {};
-    for (let c = 1; c <= nC; c++) {
-      const key = `L${l}_C${c}`;
-      const cov = cOv[key] || {};
-      let bx, by, bz;
-      if (mode === "two_point_anchors") {
-        const u = nC > 1 ? (c - 1) / (nC - 1) : 0;
-        const v = nL > 1 ? (l - 1) / (nL - 1) : 0;
-        const p0 = tp.first_lane_L1_C1_xyz_m;
-        const p1 = tp.last_lane_L4_C8_xyz_m;
-        bx = p0[0] + u * (p1[0] - p0[0]);
-        by = p0[1] + 0.5 * (u + v) * (p1[1] - p0[1]);
-        bz = p0[2] + v * (p1[2] - p0[2]);
-      } else {
-        bx = uc.center_offset_m[0] + (c - (nC + 1) / 2) * uc.pitch_x_m;
-        by = uc.center_offset_m[1] + uc.front_y_m;
-        bz = uc.center_offset_m[2] + (l - (nL + 1) / 2) * uc.pitch_z_m;
-      }
-      const x = bx + (lov.dx || 0) + (cov.dx || 0);
-      const y = by + (lov.dy || 0) + (cov.dy || 0);
-      const z = bz + (lov.dz || 0) + (cov.dz || 0);
-      out[key] = {
-        layer: l, lane: c,
-        geometry_m: {...sh.lane_geometry_m, ...sh.lane_geometry_overrides_m[key]},
-        pose_in_shelf_base: {
-          xyz_m: [x,y,z].map(v => +v.toFixed(6)),
-          rpy_deg: ["droll","dpitch","dyaw"].map(k => +((lov[k] || 0) + (cov[k] || 0)).toFixed(4))
-        }
-      };
-    }
-  }
-  return out;
-}
-
-function renderTagList() {
-  const items = layout.apriltags.items || [];
-  $("tag-count").textContent = items.length;
-  const container = $("tag-list");
-  if (items.length === 0) {
-    container.innerHTML = `<div class="hint" style="padding:10px; text-align:center; border:1px dashed var(--border); border-radius:8px;">
-      还没有标注的 AprilTag。
-    </div>`;
-    return;
-  }
-  container.innerHTML = items.map(it => {
-    const t2s = it.tag_to_shelf_base;
-    const tis = it.tag_in_shelf_base;
-    const isSel = it.id === selTagId;
-    return `
-      <div class="tag-item ${isSel ? "selected" : ""}" data-select-tag="${it.id}">
-        <div class="tag-head">
-          <span class="mono" style="font-weight:700; color:var(--tag);">Tag #${it.id} · <span class="tag-label"></span> (${fmtMm(it.size_m)}mm)</span>
-          <div style="display:flex; gap:4px;">
-            <button class="sm" data-edit-tag="${it.id}">编辑</button>
-            <button class="sm danger" data-del-tag="${it.id}">删除</button>
-          </div>
-        </div>
-        <div class="mono" style="font-size:11px; color:var(--text);">
-          T_tag→shelf: [${t2s.xyz_m.map(fmtMm).join(", ")}] mm | rpy [${t2s.rpy_deg.join(", ")}]°
-        </div>
-        <div class="mono" style="font-size:11px; color:var(--muted);">
-          货架上位置:  [${tis.xyz_m.map(fmtMm).join(", ")}] mm | rpy [${tis.rpy_deg.join(", ")}]°
-        </div>
-      </div>
-    `;
-  }).join("");
-
-  container.querySelectorAll(".tag-label").forEach((el, i) => { el.textContent = items[i].label; });
-  container.querySelectorAll("[data-select-tag]").forEach(el => {
-    el.addEventListener("click", (e) => {
-      if (e.target.closest("button")) return;
-      selTagId = Number(el.dataset.selectTag);
-      renderAll();
-    });
-  });
-  container.querySelectorAll("[data-edit-tag]").forEach(btn => {
-    btn.addEventListener("click", () => openTagModal(Number(btn.dataset.editTag)));
-  });
-  container.querySelectorAll("[data-del-tag]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const id = Number(btn.dataset.delTag);
-      layout.apriltags.items = layout.apriltags.items.filter(x => x.id !== id);
-      if (selTagId === id) selTagId = layout.apriltags.items[0]?.id ?? null;
-      setDirty(true);
-      renderAll();
-      showToast(`已从草稿移除 Tag #${id}（点击“预览并保存”生效）`);
-    });
-  });
-}
-
-// ============================================================================
-const selectedKey = () => `L${selLayer}_C${selLane}`;
-
-function showTab(name) {
-  document.querySelectorAll(".tab").forEach(tab => {
-    const active = tab.dataset.tab === name;
-    tab.classList.toggle("active", active);
-    $("tab-" + tab.dataset.tab).classList.toggle("hidden", !active);
-  });
-}
-
-function syncSelection() {
-  const sh = layout.shelf;
-  const key = selectedKey();
-  const sizes = sh.lane_geometry_overrides_m[key] || {};
-  for (const [id, axis] of [["in-current-w","width_x"], ["in-current-h","height_z"]]) {
-    $(id).value = sizes[axis] == null ? "" : mm(sizes[axis]);
-    $(id).placeholder = mm(sh.lane_geometry_m[axis]);
-    $(id).title = "留空时使用通用净尺寸";
-  }
-  $("lane-select").value = key;
-  $("ov-layer-label").textContent = `L${selLayer}`;
-  $("ov-lane-label").textContent = key;
-  for (const [prefix, map, entry] of [
-    ["lov", "layer_overrides", `L${selLayer}`], ["cov", "lane_overrides", key]
-  ]) {
-    const delta = sh.lane_layout[map][entry] || {};
-    for (const axis of ["x","y","z"]) $("in-" + prefix + "-" + axis).value = mm(delta["d" + axis] || 0);
-  }
-}
-
-function selectLane(key) {
-  const [,layer,lane] = key.match(/^L(\d+)_C(\d+)$/);
-  selLayer = Number(layer);
-  selLane = Number(lane);
-  showTab("shelf");
-  syncSelection();
-  renderAll();
-}
-
-// 界面直接输入首通道左下角，保留 YAML 中的网格中心参数。
-function uniformFirst(sh) {
-  const uc = sh.lane_layout.uniform_center;
-  return [
-    uc.center_offset_m[0] - (sh.num_lanes_per_layer-1)*uc.pitch_x_m/2,
-    uc.center_offset_m[1] + uc.front_y_m,
-    uc.center_offset_m[2] - (sh.num_layers-1)*uc.pitch_z_m/2
-  ];
-}
-
-function setUniformFirst(sh, first) {
-  const uc = sh.lane_layout.uniform_center;
-  uc.center_offset_m = [
-    first[0] + (sh.num_lanes_per_layer-1)*uc.pitch_x_m/2,
-    first[1] - uc.front_y_m,
-    first[2] + (sh.num_layers-1)*uc.pitch_z_m/2
-  ].map(v => +v.toFixed(9));
-}
-
-function populateInputs() {
-  const sh = layout.shelf, ll = sh.lane_layout;
-  const uniform = ll.mode === "uniform_center";
-  $("layout-mode").value = ll.mode;
-  $("pane-uniform").classList.toggle("hidden", !uniform);
-  $("pane-anchors").classList.toggle("hidden", uniform);
-  $("last-anchor").classList.toggle("hidden", uniform);
-  $("center-grid").classList.toggle("hidden", !uniform);
-  $("last-label").textContent = `L${sh.num_layers}_C${sh.num_lanes_per_layer} 左下内角相对货架中心 · mm（微调前）`;
-  const tp = ll.two_point_anchors;
-  const first = uniform ? uniformFirst(sh) : tp.first_lane_L1_C1_xyz_m;
-  ["x","y","z"].forEach((axis, i) => {
-    $("in-p0-" + axis).value = mm(first[i]);
-    $("in-p1-" + axis).value = mm(tp.last_lane_L4_C8_xyz_m[i]);
-  });
-  $("in-pitch-x").value = mm(ll.uniform_center.pitch_x_m);
-  $("in-pitch-z").value = mm(ll.uniform_center.pitch_z_m);
-  for (const [prefix, dims] of [["outer",sh.outer_size_m], ["lane",sh.lane_geometry_m]]) {
-    $("in-" + prefix + "-w").value = mm(dims.width_x);
-    $("in-" + prefix + "-d").value = mm(dims.depth_y);
-    $("in-" + prefix + "-h").value = mm(dims.height_z);
-  }
-  $("in-tag-family").value = layout.apriltags.default_family || "tag36h11";
-  $("in-tag-default-size").value = mm(layout.apriltags.default_size_m || 0.05);
-  $("in-fusion-strategy").value = layout.apriltags.fusion.strategy;
-  $("lane-select").replaceChildren(...Object.keys(computeLanes(layout)).map(key => new Option(key, key)));
-  if (!$("lane-select").querySelector(`option[value="${selectedKey()}"]`)) {
-    selLayer = 1; selLane = 1;
-  }
-  syncSelection();
-}
-
-// 包含局部旋转的正投影，先在货架系算出 X、Z，再映射到屏幕。
 function frontPoint(pose, R, dx, dy, dz) {
   const [x,,z] = pose.xyz_m;
   return [x + R[0][0]*dx + R[0][1]*dy + R[0][2]*dz,
@@ -1000,11 +1044,8 @@ function frame(x,y,rpy,color,scaleX,scaleZ,name="") {
 }
 
 function renderShelfSVG(lanes) {
-  const sh = layout.shelf, outer = sh.outer_size_m;
-  const uniformScale = Math.min(760/outer.width_x, 360/outer.height_z);
-  const measured = $("view-scale").value === "measured";
-  const sx = measured ? uniformScale : 760/outer.width_x;
-  const sz = measured ? uniformScale : 360/outer.height_z;
+  const sh = view.shelf, outer = sh.outer_size_m;
+  const sx = Math.min(760/outer.width_x, 400/outer.height_z), sz = sx;
   const halfW = outer.width_x*sx/2, halfH = outer.height_z*sz/2;
   let left=-halfW, right=halfW, top=-halfH, bottom=halfH;
   function points(world) {
@@ -1016,12 +1057,12 @@ function renderShelfSVG(lanes) {
     }).join(" ");
   }
   const parts = [`<rect x="${-halfW}" y="${-halfH}" width="${2*halfW}" height="${2*halfH}" fill="#e1e7e6" stroke="#738784" stroke-width="2"/>`];
-  const selected = lanes[selectedKey()];
+  const selected = lanes[selectedLane];
   for (const [key,lane] of Object.entries(lanes)) {
     const geom = lane.geometry_m;
     const opening = corners(lane.pose_in_shelf_base, geom.width_x, geom.height_z);
     const active = lane === selected;
-    parts.push(`<polygon data-lane="${key}" points="${points(opening)}" fill="${active ? "#d6eee7" : "white"}" stroke="${active ? "#066f65" : "#97a9a6"}" stroke-width="${active ? 2.3 : 1}" style="cursor:pointer"><title>${key} · ${mm(geom.width_x)} × ${mm(geom.height_z)} mm</title></polygon>`);
+    parts.push(`<polygon data-lane="${key}" points="${points(opening)}" fill="${active ? "#d6eee7" : "white"}" stroke="${active ? "#066f65" : "#97a9a6"}" stroke-width="${active ? 2.3 : 1}"><title>${key} · ${mm(geom.width_x)} × ${mm(geom.height_z)} mm</title></polygon>`);
   }
   if ($("show-grid").checked) {
     const w = sx/10, h = sz/10;
@@ -1029,17 +1070,23 @@ function renderShelfSVG(lanes) {
       <path d="M${w} 0H0V${h}" fill="none" stroke="#b8c9c6"/></pattern></defs>
       <rect x="${-halfW}" y="${-halfH}" width="${2*halfW}" height="${2*halfH}" fill="url(#shelf-grid)" pointer-events="none"/>`);
   }
-  const tags = layout.apriltags.items;
+  const tags = allTags();
   $("tag-legend").classList.toggle("hidden", !tags.length);
-  const tagId = selTagId ?? tags[0]?.id;
-  for (const tag of tags) {
-    const pose = tag.tag_in_shelf_base;
-    const x = pose.xyz_m[0]*sx, y = -pose.xyz_m[2]*sz;
-    parts.push(`<g data-tid="${tag.id}" style="cursor:pointer"><polygon points="${points(corners(pose,tag.size_m,tag.size_m,true))}" fill="#f4e4bd" stroke="#89581c" stroke-width="2"/>`);
-    parts.push(svgText(x,y-8,"#"+tag.id,'font-size="13" fill="#674719" stroke="white" stroke-width="3" paint-order="stroke"'));
-    if (tag.id === tagId) parts.push(frame(x,y,pose.rpy_deg,"#89581c",sx,sz));
+  tags.forEach((tag, index) => {
+    const [x,z] = tagCenter(tag);
+    const h = tag.size_m/2;
+    const outline = tag.center_xz_m || tag.front_rotation_cw_deg != null
+      ? [[x-h,z-h],[x+h,z-h],[x+h,z+h],[x-h,z+h]]
+      : corners(tag.tag_in_shelf_base,tag.size_m,tag.size_m,true);
+    parts.push(`<g data-tid="${index}" style="cursor:pointer"><polygon points="${points(outline)}" fill="#f4e4bd" stroke="#89581c" stroke-width="1.5"/>`);
+    const angle = mountedAngle(tag);
+    if (angle !== null) {
+      const url = markerUrl(tag.family, tag.id).replace("&", "&amp;");
+      parts.push(`<image href="${url}" x="${(x-h)*sx}" y="${-(z+h)*sz}" width="${2*h*sx}" height="${2*h*sz}" transform="rotate(${angle} ${x*sx} ${-z*sz})" style="image-rendering:pixelated"/>`);
+    }
+    parts.push(svgText(x*sx, -(z+h)*sz-3, "#"+tag.id, 'font-size="12" fill="#674719" stroke="white" stroke-width="2" paint-order="stroke"'));
     parts.push("</g>");
-  }
+  });
   function origin(key) {
     const [x,,z] = lanes[key].pose_in_shelf_base.xyz_m;
     return [x*sx, -z*sz];
@@ -1062,28 +1109,29 @@ function renderShelfSVG(lanes) {
       line(x,y0,x,y1,rule),line(x-4,y0,x+4,y0,rule),line(x-4,y1,x+4,y1,rule),
       svgText(x-8,yc,`层距 ${mm((y0-y1)/sz)}`,`transform="rotate(-90 ${x-8} ${yc})"`));
   }
+  const colStep = Math.max(1, Math.ceil(32*sh.num_lanes_per_layer/(2*halfW)));
+  const rowStep = Math.max(1, Math.ceil(18*sh.num_layers/(2*halfH)));
   for (const lane of Object.values(lanes)) {
     const key = `L${lane.layer}_C${lane.lane}`;
     const [x,y] = origin(key);
-    if (lane.layer === sh.num_layers) parts.push(svgText(x+lane.geometry_m.width_x*sx/2,top-10,"C"+lane.lane));
-    if (lane.lane === sh.num_lanes_per_layer) parts.push(svgText(right+19,y-lane.geometry_m.height_z*sz/2+4,"L"+lane.layer));
+    if (lane.layer === sh.num_layers && (lane.lane-1)%colStep === 0) parts.push(svgText(x+lane.geometry_m.width_x*sx/2,top-10,"C"+lane.lane));
+    if (lane.lane === sh.num_lanes_per_layer && (lane.layer-1)%rowStep === 0) parts.push(svgText(right+19,y-lane.geometry_m.height_z*sz/2+4,"L"+lane.layer));
   }
   parts.push("</g>", frame(0,0,[0,0,0],"#25383e",sx,sz,"shelf_base"));
-  parts.push(frame(...origin(selectedKey()),selected.pose_in_shelf_base.rpy_deg,"#066f65",sx,sz,"lane_base"));
+  parts.push(frame(...origin(selectedLane),selected.pose_in_shelf_base.rpy_deg,"#066f65",sx,sz,"lane_base"));
   const svg = $("svg-shelf");
+  svg.dataset.scale = sx;
   svg.setAttribute("viewBox", `${left-56} ${top-49} ${right-left+112} ${bottom-top+106}`);
   svg.innerHTML = parts.join("");
 }
 
-function renderAll() {
-  if (!layout) return;
-  const lanes = computeLanes(layout);
-  renderTagList();
-  renderShelfSVG(lanes);
-  const key = selectedKey(), lane = lanes[key], g = lane.geometry_m;
-  const [x,y,z] = lane.pose_in_shelf_base.xyz_m.map(mm);
-  $("selected-key").textContent = key;
-  $("detail-readout").textContent = `X  ${x}　 Y  ${y}　 Z  ${z}`;
+function renderView() {
+  if (!view) return;
+  renderShelfSVG(view.lanes);
+  const lane = view.lanes[selectedLane], g = lane.geometry_m;
+  const [x,,z] = lane.pose_in_shelf_base.xyz_m.map(mm);
+  $("selected-key").textContent = selectedLane;
+  $("detail-readout").textContent = `X  ${x}　 Z  ${z}`;
   const scale = Math.min(92/g.width_x, 57/g.height_z);
   const w = g.width_x*scale, h = g.height_z*scale, x0 = 65, y0 = 69, x1 = x0+w, y1 = y0-h;
   const dx=x0-10, dy=y0+8;
@@ -1092,366 +1140,108 @@ function renderAll() {
     ${line(dx,y0,dx,y1)}${line(dx-3,y0,dx+3,y0)}${line(dx-3,y1,dx+3,y1)}</g>
     <g font-size="11" fill="#33574e">${svgText((x0+x1)/2,dy+15,"净宽 "+mm(g.width_x))}
     ${svgText(dx-4,(y0+y1)/2+3,"净高 "+mm(g.height_z),'style="text-anchor:end"')}</g>`;
-  $("tbl-lanes").innerHTML = Object.entries(lanes).map(([k,v]) =>
-    `<tr><td>${k}</td>${v.pose_in_shelf_base.xyz_m.map(n => `<td>${mm(n)}</td>`).join("")}</tr>`
-  ).join("");
-  const outer = layout.shelf.outer_size_m;
-  const outside = Object.entries(lanes).find(([,l]) =>
-    corners(l.pose_in_shelf_base,l.geometry_m.width_x,l.geometry_m.height_z)
-      .some(([x,z]) => Math.abs(x)>outer.width_x/2+.0001 || Math.abs(z)>outer.height_z/2+.0001));
-  $("warn-banner").textContent = outside ? `通道 ${outside[0]} 超出货架外框，请核对净尺寸、原点或间距。` : "";
-  $("warn-banner").classList.toggle("show", Boolean(outside));
 }
 
-function updateTagModalUI() {
-  document.querySelectorAll("[data-tinput]").forEach(b => {
-    b.classList.toggle("active", b.dataset.tinput === tagInputMode);
-  });
-  if (tagInputMode === "shelf_to_tag") {
-    $("mt-input-hint").textContent = "以咖啡架中心 shelf_base 为原点，输入该 AprilTag 中心的位置（+X向右，+Y进槽向里，+Z向上）：";
-    $("mt-lx").textContent = "Tag X_右 (mm)";
-    $("mt-ly").textContent = "Tag Y_里 (mm)";
-    $("mt-lz").textContent = "Tag Z_上 (mm)";
-    $("mt-preset-row").style.display = "flex";
-  } else {
-    $("mt-input-hint").textContent = "以该 AprilTag 自身为原点（+X右，+Y上，+Z垂直向外），直接输入货架中心 shelf_base 的偏移（T_tag_shelf）：";
-    $("mt-lx").textContent = "Shelf X_tag (mm)";
-    $("mt-ly").textContent = "Shelf Y_tag (mm)";
-    $("mt-lz").textContent = "Shelf Z_tag (mm)";
-    $("mt-preset-row").style.display = "none";
-  }
-  updateTagModalPreview();
-}
-
-function getTagModalTransforms() {
-  const xyz = [toM($("mt-x").value), toM($("mt-y").value), toM($("mt-z").value)];
-  const rpy = [Number($("mt-r").value || 0), Number($("mt-p").value || 0), Number($("mt-yw").value || 0)];
-  if (tagInputMode === "shelf_to_tag") {
-    const tagInShelf = { xyz_m: xyz, rpy_deg: rpy };
-    const tagToShelf = invertPose(xyz, rpy);
-    return { tagToShelf, tagInShelf };
-  } else {
-    const tagToShelf = { xyz_m: xyz, rpy_deg: rpy };
-    const tagInShelf = invertPose(xyz, rpy);
-    return { tagToShelf, tagInShelf };
-  }
-}
-
-function updateTagModalPreview() {
-  const { tagToShelf, tagInShelf } = getTagModalTransforms();
-  $("mt-preview").innerHTML = `
-    <div style="color:var(--ok);"> tag_to_shelf_base (T_tag→shelf):</div>
-    <div>&nbsp;&nbsp;xyz = [${tagToShelf.xyz_m.map(fmtMm).join(", ")}] mm  |  rpy = [${tagToShelf.rpy_deg.join(", ")}]°</div>
-    <div style="color:var(--accent); margin-top:4px;">货架上位置 tag_in_shelf_base (T_shelf→tag):</div>
-    <div>&nbsp;&nbsp;xyz = [${tagInShelf.xyz_m.map(fmtMm).join(", ")}] mm  |  rpy = [${tagInShelf.rpy_deg.join(", ")}]°</div>
-  `;
-}
-
-function openTagModal(editId = null) {
-  editingOldTagId = editId;
-  tagInputMode = "shelf_to_tag";
-  const items = layout.apriltags.items || [];
-  if (editId !== null) {
-    const it = items.find(x => x.id === editId);
-    $("modal-tag-title").textContent = `编辑 AprilTag #${editId}`;
-    $("mt-id").value = it.id;
-    $("mt-label").value = it.label || "";
-    $("mt-family").value = it.family || "tag36h11";
-    $("mt-size").value = mm(it.size_m);
-    $("mt-x").value = mm(it.tag_in_shelf_base.xyz_m[0]);
-    $("mt-y").value = mm(it.tag_in_shelf_base.xyz_m[1]);
-    $("mt-z").value = mm(it.tag_in_shelf_base.xyz_m[2]);
-    $("mt-r").value = it.tag_in_shelf_base.rpy_deg[0];
-    $("mt-p").value = it.tag_in_shelf_base.rpy_deg[1];
-    $("mt-yw").value = it.tag_in_shelf_base.rpy_deg[2];
-  } else {
-    const used = new Set(items.map(x => x.id));
-    let nextId = 0; while (used.has(nextId)) nextId++;
-    $("modal-tag-title").textContent = "添加 AprilTag 并标注到货架";
-    $("mt-id").value = nextId;
-    $("mt-label").value = nextId === 0 ? "左上横梁" : (nextId === 1 ? "右上横梁" : `Tag_${nextId}`);
-    $("mt-family").value = layout.apriltags.default_family || "tag36h11";
-    $("mt-size").value = mm(layout.apriltags.default_size_m || 0.05);
-    // 默认贴在货架左上前缘便于直观看到
-    const defX = nextId % 2 === 0 ? -layout.shelf.outer_size_m.width_x * 0.42 : layout.shelf.outer_size_m.width_x * 0.42;
-    const defZ = layout.shelf.outer_size_m.height_z * 0.46;
-    $("mt-x").value = mm(defX);
-    $("mt-y").value = 0;
-    $("mt-z").value = mm(defZ);
-    $("mt-r").value = 90;
-    $("mt-p").value = 0;
-    $("mt-yw").value = 0;
-  }
-  updateTagModalUI();
-  $("modal-tag").classList.add("show");
-}
-
-function closeTagModal() {
-  $("modal-tag").classList.remove("show");
-}
-
-// ============================================================================
-// 事件绑定
-// ============================================================================
-function bindAllEvents() {
-  document.querySelectorAll(".tab").forEach(t => t.addEventListener("click", () => showTab(t.dataset.tab)));
-  for (const id of ["view-scale","show-pitch","show-grid"]) $(id).addEventListener("change", renderAll);
-  $("lane-select").addEventListener("change", e => selectLane(e.target.value));
-  $("svg-shelf").addEventListener("click", e => {
-    const tag = e.target.closest("[data-tid]"), lane = e.target.closest("[data-lane]");
+function bindEvents() {
+  document.querySelectorAll(".tab").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+  for (const id of ["show-pitch", "show-grid"]) $(id).onchange = renderView;
+  $("lane-select").onchange = e => {
+    selectedLane = e.target.value;
+    renderView();
+  };
+  $("svg-shelf").onclick = e => {
+    if (!view) return;
+    const tag = e.target.closest("[data-tid]");
     if (tag) {
-      selTagId = Number(tag.dataset.tid);
       showTab("tags");
-      renderAll();
-    } else if (lane) selectLane(lane.dataset.lane);
-  });
-  $("layout-mode").addEventListener("change", e => {
-    layout.shelf.lane_layout.mode = e.target.value;
-    populateInputs(); setDirty(true); renderAll();
-  });
-  $("sync-anchors").addEventListener("click", () => {
-    const sh = layout.shelf, ll = sh.lane_layout;
-    const [x,y,z] = uniformFirst(sh);
-    ll.two_point_anchors.first_lane_L1_C1_xyz_m = [x,y,z];
-    ll.two_point_anchors.last_lane_L4_C8_xyz_m = [
-      x + (sh.num_lanes_per_layer-1)*ll.uniform_center.pitch_x_m, y,
-      z + (sh.num_layers-1)*ll.uniform_center.pitch_z_m
-    ];
-    populateInputs(); setDirty(true); renderAll();
-  });
-  $("center-grid").addEventListener("click", () => {
-    const sh = layout.shelf;
-    sh.lane_layout.uniform_center.center_offset_m[2] = -sh.lane_geometry_m.height_z/2;
-    populateInputs(); setDirty(true); renderAll();
-  });
-
-  function bindNum(id, setter, optional=false) {
-    const input = $(id);
-    input.required = !optional;
-    input.addEventListener("input", () => {
-      if (!input.validity.valid) return;
-      setter(input.value === "" ? null : input.valueAsNumber);
-      setDirty(true);
-      renderAll();
-    });
-  }
-
-  for (const [id,axis] of [["in-current-w","width_x"],["in-current-h","height_z"]]) {
-    bindNum(id, v => {
-      const overrides = layout.shelf.lane_geometry_overrides_m;
-      const key = selectedKey();
-      const dims = overrides[key] || {};
-      if (v === null) delete dims[axis];
-      else dims[axis] = toM(v);
-      if (Object.keys(dims).length) overrides[key] = dims;
-      else delete overrides[key];
-    }, true);
-  }
-  $("reset-size").addEventListener("click", () => {
-    delete layout.shelf.lane_geometry_overrides_m[selectedKey()];
-    syncSelection(); setDirty(true); renderAll();
-  });
-  for (const [prefix,block] of [["outer","outer_size_m"],["lane","lane_geometry_m"]]) {
-    for (const [letter,axis] of [["w","width_x"],["d","depth_y"],["h","height_z"]]) {
-      bindNum(`in-${prefix}-${letter}`, v => {
-        layout.shelf[block][axis] = toM(v);
-        if (prefix === "lane") syncSelection();
-      });
+      openTag(allTags()[Number(tag.dataset.tid)]);
+    } else if (tab === "tags") {
+      // 先消除浏览器对 viewBox 的缩放、居中与页面偏移，再还原为米。
+      const svg = $("svg-shelf");
+      const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+      openTag(null, [p.x / svg.dataset.scale, -p.y / svg.dataset.scale]);
+    } else {
+      const lane = e.target.closest("[data-lane]");
+      if (lane) {
+        selectedLane = lane.dataset.lane;
+        $("lane-select").value = selectedLane;
+        renderView();
+      }
     }
-  }
-  for (const axis of ["x","z"]) {
-    bindNum("in-pitch-" + axis, v => {
-      const sh = layout.shelf;
-      const first = uniformFirst(sh);
-      sh.lane_layout.uniform_center[`pitch_${axis}_m`] = toM(v);
-      setUniformFirst(sh, first);
-    });
-  }
-  for (const [i,axis] of ["x","y","z"].entries()) {
-    bindNum("in-p0-" + axis, v => {
-      const sh = layout.shelf, ll = sh.lane_layout;
-      if (ll.mode === "uniform_center") {
-        const first = uniformFirst(sh);
-        first[i] = toM(v);
-        setUniformFirst(sh, first);
-      } else ll.two_point_anchors.first_lane_L1_C1_xyz_m[i] = toM(v);
-    });
-    bindNum("in-p1-" + axis, v => {
-      layout.shelf.lane_layout.two_point_anchors.last_lane_L4_C8_xyz_m[i] = toM(v);
-    });
-    for (const [prefix,map] of [["lov","layer_overrides"],["cov","lane_overrides"]]) {
-      bindNum(`in-${prefix}-${axis}`, v => {
-        const overrides = layout.shelf.lane_layout[map];
-        const key = prefix === "lov" ? `L${selLayer}` : selectedKey();
-        overrides[key] = overrides[key] || {};
-        overrides[key]["d"+axis] = toM(v);
-      });
-    }
-  }
-  $("btn-clear-lane-ov").addEventListener("click", () => {
-    delete layout.shelf.lane_layout.layer_overrides[`L${selLayer}`];
-    delete layout.shelf.lane_layout.lane_overrides[selectedKey()];
-    syncSelection(); setDirty(true); renderAll();
-  });
-  $("in-tag-family").addEventListener("change", e => { layout.apriltags.default_family = e.target.value; setDirty(true); });
-  $("in-fusion-strategy").addEventListener("change", e => { layout.apriltags.fusion.strategy = e.target.value; setDirty(true); });
-  bindNum("in-tag-default-size", v => { layout.apriltags.default_size_m = toM(v); });
+  };
 
-  // AprilTag modal events
-  $("btn-add-tag").addEventListener("click", () => openTagModal(null));
-  $("btn-close-tag-modal").addEventListener("click", closeTagModal);
-  $("btn-cancel-tag").addEventListener("click", closeTagModal);
-
-  document.querySelectorAll("[data-tinput]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const prevMode = tagInputMode;
-      const newMode = btn.dataset.tinput;
-      if (prevMode === newMode) return;
-      // 切换模式时自动把当前值等价转换到另一侧，零手算损失
-      const { tagToShelf, tagInShelf } = getTagModalTransforms();
-      tagInputMode = newMode;
-      const target = newMode === "shelf_to_tag" ? tagInShelf : tagToShelf;
-      $("mt-x").value = mm(target.xyz_m[0]);
-      $("mt-y").value = mm(target.xyz_m[1]);
-      $("mt-z").value = mm(target.xyz_m[2]);
-      $("mt-r").value = target.rpy_deg[0];
-      $("mt-p").value = target.rpy_deg[1];
-      $("mt-yw").value = target.rpy_deg[2];
-      updateTagModalUI();
-    });
-  });
-
-  document.querySelectorAll("[data-preset]").forEach(btn => {
-    btn.addEventListener("click", () => {
-      const map = {
-        front_upright: [90, 0, 0],
-        front_cw90:    [90, -90, 0],
-        front_ccw90:   [90, 90, 0],
-        front_180:     [90, 180, 0],
-      };
-      const [r, p, y] = map[btn.dataset.preset];
-      $("mt-r").value = r; $("mt-p").value = p; $("mt-yw").value = y;
-      updateTagModalPreview();
-    });
-  });
-
-  ["mt-x","mt-y","mt-z","mt-r","mt-p","mt-yw"].forEach(id => {
-    $(id).addEventListener("input", updateTagModalPreview);
-  });
-
-  $("btn-confirm-tag").addEventListener("click", () => {
-    const id = parseInt($("mt-id").value, 10);
-    if (Number.isNaN(id) || id < 0) { showToast("请输入有效的非负整数 Tag ID", true); return; }
-    const sizeM = toM($("mt-size").value);
-    if (sizeM <= 0.005) { showToast("Tag 边长必须大于 5 mm", true); return; }
-    const { tagToShelf, tagInShelf } = getTagModalTransforms();
-    const items = layout.apriltags.items || [];
-    const conflict = items.find(x => x.id === id && x.id !== editingOldTagId);
-    if (conflict) { showToast(`Tag #${id} 已存在，请更换 ID 或直接编辑已有 Tag`, true); return; }
-
-    const newItem = {
-      id,
-      label: $("mt-label").value.trim() || `Tag_${id}`,
-      family: $("mt-family").value,
-      size_m: sizeM,
-      tag_to_shelf_base: tagToShelf,
-      tag_in_shelf_base: tagInShelf,
-    };
-    const filtered = items.filter(x => x.id !== editingOldTagId);
-    filtered.push(newItem);
-    filtered.sort((a, b) => a.id - b.id);
-    layout.apriltags.items = filtered;
-    selTagId = id;
-    closeTagModal();
-    setDirty(true);
-    renderAll();
-    showToast(`已将 Tag #${id} 加入草稿`);
-  });
-
-  // Reload & Save Confirmation Gate
-  $("btn-reload").addEventListener("click", async () => {
-    if (isDirty && !confirm("放弃当前未保存修改，重新读取磁盘文件？")) return;
-    await loadFromServer();
-    showToast("已重新读取磁盘上的配置文件");
-  });
-
-  $("btn-save").addEventListener("click", async () => {
-    const invalid = document.querySelector(".tab-body input:invalid");
+  const fields = {
+    "in-num-layers": input => layout.shelf.num_layers = input.valueAsNumber,
+    "in-num-lanes": input => layout.shelf.num_lanes_per_layer = input.valueAsNumber,
+    "in-lane-w": input => layout.shelf.lane_geometry_m.width_x = metres(input),
+    "in-lane-h": input => layout.shelf.lane_geometry_m.height_z = metres(input),
+    "in-gap-x": input => grid.gap_x = metres(input),
+    "in-gap-z": input => grid.gap_z = metres(input)
+  };
+  for (const edge of edges) fields["edge-" + edge] = input => {
+    if (input.value === "") delete grid[edge];
+    else grid[edge] = metres(input);
+  };
+  for (const [id, update] of Object.entries(fields)) $(id).oninput = e => {
+    const input = e.target;
+    if (input.validity.valid) update(input);
+    edgeDefaults();
+    scheduleGeometry();
+  };
+  $("convert-grid").onclick = () => {
+    $("legacy-grid").classList.add("hidden");
+    $("grid-fields").disabled = false;
+    scheduleGeometry();
+  };
+  $("btn-add-tag").onclick = () => openTag();
+  $("mt-family").onchange = $("mt-id").oninput = refreshAngles;
+  $("btn-close-tag-modal").onclick = $("btn-cancel-tag").onclick = () => $("modal-tag").classList.remove("show");
+  $("tag-form").onsubmit = confirmTag;
+  $("btn-reload").onclick = async () => {
+    if (dirty && !confirm("放弃未保存修改，重新读取文件？")) return;
+    try { acceptLayout(await api("/api/layout")); } catch (e) { showToast(e.message, true); }
+  };
+  $("btn-save").onclick = async () => {
+    const invalid = $("grid-fields").querySelector("input:invalid");
     if (invalid) {
-      showTab(invalid.closest(".tab-body").id.slice(4));
-      const section = invalid.closest("details");
-      if (section) section.open = true;
+      showTab("shelf");
+      if (invalid.closest("details")) invalid.closest("details").open = true;
       invalid.reportValidity();
       return;
     }
+    // 确认写入的必须是用户刚刚预览的那份草稿。
+    const body = JSON.stringify(layout);
     try {
-      const resp = await fetch("/api/preview", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(layout),
-      });
-      const res = await resp.json();
-      if (!resp.ok) throw new Error(res.error || "预览生成失败");
-      $("ms-summary").textContent = `${targetFilePath} · ${res.layout.apriltags.items.length} 个 AprilTag · ${Object.keys(res.layout.resolved.lanes).length} 个通道`;
-      const mw = $("ms-warnings");
-      if (res.warnings && res.warnings.length) {
-        mw.textContent = "⚠ 注意：" + res.warnings.join(" ｜ ");
-        mw.classList.add("show");
-      } else {
-        mw.classList.remove("show");
-      }
-      $("ms-yaml").textContent = res.yaml;
+      const result = await api("/api/preview", body);
+      if (body !== JSON.stringify(layout)) return;
+      previewBody = body;
+      const tags = result.layout.apriltags;
+      $("ms-summary").textContent = `${filePath} · ${Object.keys(result.layout.resolved.lanes).length} 个通道 · ${tags.items.length} 张可定位标签`
+        + (tags.planar_items.length ? ` · ${tags.planar_items.length} 张待选朝向` : "");
+      $("ms-warnings").textContent = result.warnings.join("　");
+      $("ms-warnings").classList.toggle("show", Boolean(result.warnings.length));
+      $("ms-yaml").textContent = result.yaml;
       $("modal-save").classList.add("show");
-    } catch (e) {
-      showToast("生成写入预览失败：" + e.message, true);
-    }
-  });
-
+    } catch (e) { showToast(e.message, true); }
+  };
   const closeSave = () => $("modal-save").classList.remove("show");
-  $("btn-close-save-modal").addEventListener("click", closeSave);
-  $("btn-cancel-save").addEventListener("click", closeSave);
-
-  $("btn-confirm-save").addEventListener("click", async () => {
+  $("btn-close-save-modal").onclick = $("btn-cancel-save").onclick = closeSave;
+  $("btn-confirm-save").onclick = async () => {
+    const buttons = $("modal-save").querySelectorAll("button");
+    buttons.forEach(button => button.disabled = true);
     try {
-      const resp = await fetch("/api/layout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(layout),
-      });
-      const res = await resp.json();
-      if (!resp.ok) throw new Error(res.error || "写入失败");
-      layout = res.layout;
+      acceptLayout(await api("/api/layout", previewBody));
       closeSave();
-      populateInputs();
-      setDirty(false);
-      renderAll();
-      showToast("已确认并成功写入 " + targetFilePath);
-    } catch (e) {
-      showToast("写入文件失败：" + e.message, true);
-    }
-  });
+      showToast("已写入 " + filePath);
+    } catch (e) { showToast(e.message, true); }
+    finally { buttons.forEach(button => button.disabled = false); }
+  };
 }
 
-async function loadFromServer() {
-  const resp = await fetch("/api/layout");
-  const res = await resp.json();
-  if (!resp.ok) throw new Error(res.error || "读取失败");
-  layout = res.layout;
-  targetFilePath = res.file_path;
-  $("hdr-filepath").textContent = targetFilePath.split("/").pop();
-  $("hdr-filepath").title = targetFilePath;
-  if ((layout.apriltags.items || []).length > 0) {
-    selTagId = layout.apriltags.items[0].id;
-  } else {
-    selTagId = null;
-  }
-  populateInputs();
-  setDirty(false);
-  renderAll();
-}
-
-bindAllEvents();
-loadFromServer().catch(e => showToast("读取配置文件失败：" + e.message, true));
+api("/api/layout").then(result => {
+  acceptLayout(result);
+  bindEvents();
+}).catch(e => banner("读取配置失败：" + e.message));
 </script>
 </body>
 </html>
@@ -1464,6 +1254,11 @@ loadFromServer().catch(e => showToast("读取配置文件失败：" + e.message,
 
 def make_handler(layout_path: Path):
     file_lock = threading.Lock()
+
+    def editor_payload(data, warnings):
+        grid, regular = infer_front_grid(data["shelf"])
+        return {"file_path": str(layout_path), "layout": data, "grid": grid, "tag_detector": locator_detector(),
+                "regular": regular, "warnings": warnings}
 
     class ShelfLayoutHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -1485,6 +1280,25 @@ def make_handler(layout_path: Path):
             return json.loads(raw.decode("utf-8"))
 
         def do_GET(self) -> None:
+            url = urlsplit(self.path)
+            if url.path == "/api/marker":
+                try:
+                    params = parse_qs(url.query)
+                    body = marker_png(params["family"][0], int(params["id"][0]))
+                except (KeyError, ValueError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "private, max-age=86400")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             if self.path in ("/", "/index.html"):
                 body = HTML_PAGE.encode("utf-8")
                 self.send_response(HTTPStatus.OK)
@@ -1498,11 +1312,8 @@ def make_handler(layout_path: Path):
             if self.path == "/api/layout":
                 try:
                     with file_lock:
-                        data = load_layout_file(layout_path)
-                    self._send_json(HTTPStatus.OK, {
-                        "file_path": str(layout_path),
-                        "layout": data,
-                    })
+                        data, warnings = read_layout(layout_path)
+                    self._send_json(HTTPStatus.OK, editor_payload(data, warnings))
                 except Exception as exc:
                     self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
                 return
@@ -1510,17 +1321,16 @@ def make_handler(layout_path: Path):
             self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
         def do_POST(self) -> None:
-            if self.path == "/api/preview":
+            if self.path in ("/api/preview", "/api/resolve"):
                 try:
                     payload = self._read_json_body()
                     data, warnings = normalize_and_resolve(payload)
-                    yaml_text = dump_layout_yaml(data)
-                    self._send_json(HTTPStatus.OK, {
-                        "file_path": str(layout_path),
-                        "layout": data,
-                        "warnings": warnings,
-                        "yaml": yaml_text,
-                    })
+                    if self.path == "/api/resolve":
+                        result = {"shelf": data["shelf"], "lanes": data["resolved"]["lanes"], "warnings": warnings}
+                    else:
+                        result = {"file_path": str(layout_path), "layout": data, "warnings": warnings,
+                                  "yaml": dump_layout_yaml(data)}
+                    self._send_json(HTTPStatus.OK, result)
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -1530,13 +1340,8 @@ def make_handler(layout_path: Path):
                     payload = self._read_json_body()
                     with file_lock:
                         data, warnings, yaml_text = save_layout_file(layout_path, payload)
-                    print(f"[SAVED] 已写入 {layout_path}（AprilTag={len(data['apriltags']['items'])} 个）", flush=True)
-                    self._send_json(HTTPStatus.OK, {
-                        "file_path": str(layout_path),
-                        "layout": data,
-                        "warnings": warnings,
-                        "yaml": yaml_text,
-                    })
+                    print(f"[SAVED] 已写入 {layout_path}（AprilTag={tag_count(data)} 个）", flush=True)
+                    self._send_json(HTTPStatus.OK, {**editor_payload(data, warnings), "yaml": yaml_text})
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
@@ -1581,7 +1386,7 @@ def main() -> int:
     print("=" * 70)
     print("EX001 咖啡架相对位姿可视化标注工具已启动")
     print(f"  配置文件 : {layout_path}")
-    print(f"  已载入   : {len(initial['apriltags']['items'])} 个 AprilTag | "
+    print(f"  已载入   : {tag_count(initial)} 个 AprilTag | "
           f"{len(initial['resolved']['lanes'])} 个通道")
     print(f"  访问地址 : {local_url}  （局域网可用 http://<机器人IP>:{args.port}）")
     print("  退出方式 : Ctrl+C")

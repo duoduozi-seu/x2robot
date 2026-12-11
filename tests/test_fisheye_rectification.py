@@ -115,3 +115,52 @@ def test_shelf_layout_default_aspect_ratio_and_lanes():
     lanes = resolve_shelf_lanes(layout)
     assert len(lanes) == 32
     assert "L1_C1" in lanes and "L4_C8" in lanes
+
+
+def test_shelf_layout_custom_grid_and_v2_only(tmp_path):
+    """验证任意层×列网格在工具与 ShelfLocator 间一致，且拒绝已移除的 v1.0 原点约定。"""
+    import copy
+    import sys
+
+    import pytest
+    import yaml
+
+    sys.path.insert(0, str(PROJECT_ROOT / "tools"))
+    import shelf_layout_tool as tool
+    from grasp_box_vision.shelf_locator import ShelfLocator
+
+    base = load_shelf_layout(SHELF_PATH)
+    custom = copy.deepcopy(base)
+    custom["shelf"]["num_layers"] = 3
+    custom["shelf"]["num_lanes_per_layer"] = 5
+    custom["shelf"]["lane_layout"]["layer_overrides"] = {"L4": {"dz": 0.01}}
+    custom["shelf"]["lane_layout"]["lane_overrides"] = {"L4_C8": {"dx": 0.01}, "L2_C3": {"dx": 0.005}}
+    normalized, _ = tool.normalize_and_resolve(custom)
+
+    assert normalized["schema_version"] == "2.0"
+    assert normalized["shelf"]["lane_layout"]["origin"] == "front_bottom_left"
+    assert len(normalized["resolved"]["lanes"]) == 15
+    assert "L4" not in normalized["shelf"]["lane_layout"]["layer_overrides"]
+    assert list(normalized["shelf"]["lane_layout"]["lane_overrides"]) == ["L2_C3"]
+
+    yaml_path = tmp_path / "custom_shelf.yaml"
+    yaml_path.write_text(tool.dump_layout_yaml(normalized), encoding="utf-8")
+    locator = ShelfLocator(yaml_path)
+    assert len(locator.lanes) == 15
+    corners, ratio = locator.lane_front_corners_in_shelf("L3_C5")
+    origin_xyz = np.asarray(locator.lanes["L3_C5"]["pose_in_shelf_base"]["xyz_m"])
+    w = locator.lanes["L3_C5"]["geometry_m"]["width_x"]
+    h = locator.lanes["L3_C5"]["geometry_m"]["height_z"]
+    assert abs(ratio - w / h) < 1e-9
+    # v2.0 front_bottom_left: BL == origin, TR == origin + [w, 0, h]
+    assert np.allclose(corners[3], origin_xyz)
+    assert np.allclose(corners[1], origin_xyz + np.array([w, 0.0, h]))
+    with pytest.raises(KeyError, match="L1_C1 .. L3_C5"):
+        locator.lane_front_corners_in_shelf("L4_C1")
+
+    legacy = copy.deepcopy(base)
+    legacy["shelf"]["lane_layout"]["origin"] = "front_bottom_center"
+    with pytest.raises(ValueError, match="front_bottom_left"):
+        resolve_shelf_lanes(legacy)
+    with pytest.raises(ValueError, match="front_bottom_left"):
+        tool.normalize_and_resolve(legacy)

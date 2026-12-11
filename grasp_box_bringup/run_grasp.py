@@ -216,6 +216,7 @@ def _acquire_lane_warp_maybe_offline(
     *,
     offline_assets: Optional[Dict[str, Any]],
     lane_id: Optional[str],
+    t_base_cam: Optional[np.ndarray] = None,
 ) -> LaneWarpResult:
     lw_cfg = cfg["lane_warp"]
     if offline_assets is not None:
@@ -260,6 +261,7 @@ def _acquire_lane_warp_maybe_offline(
         lw_cfg,
         calibration=calibration,
         lane_id=lane_id,
+        t_base_cam=t_base_cam,
     )
 
 
@@ -280,7 +282,7 @@ def _run_single_service_debug(
         return 0
 
     req_id = generate_request_id(prefix=f"dbg_{mode}")
-    bundle, _ = _acquire_images_and_tf(
+    bundle, t_base_cam = _acquire_images_and_tf(
         cfg, calibration, offline_assets=offline_assets, use_live_tf=False
     )
 
@@ -325,7 +327,12 @@ def _run_single_service_debug(
         return 0
 
     warp_res = _acquire_lane_warp_maybe_offline(
-        bundle.orig_rgb, cfg, calibration, offline_assets=offline_assets, lane_id=args.lane_id
+        bundle.orig_rgb,
+        cfg,
+        calibration,
+        offline_assets=offline_assets,
+        lane_id=args.lane_id,
+        t_base_cam=t_base_cam,
     )
 
     if mode == "yolo":
@@ -477,6 +484,7 @@ def run_pipeline(
             calibration,
             offline_assets=offline_assets,
             lane_id=args.lane_id,
+            t_base_cam=t_base_cam,
         )
         lane_warp_rgb = lane_warp_res.lane_warp_rgb
         homography_H = lane_warp_res.homography_H

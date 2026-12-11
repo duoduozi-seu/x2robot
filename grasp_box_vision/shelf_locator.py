@@ -14,7 +14,7 @@ import logging
 import math
 from pathlib import Path
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -144,11 +144,13 @@ def load_shelf_layout(path: str | Path) -> Dict[str, Any]:
 
 
 def resolve_shelf_lanes(layout: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
-    """解析 4×8 通道位姿与几何尺寸（兼容 v1.0 front_bottom_center 与 v2.0 front_bottom_left）。"""
+    """解析货架通道位姿与几何尺寸（v2.0 front_bottom_left 原点约定）。"""
     resolved = (layout.get("resolved") or {}).get("lanes")
     shelf = layout["shelf"]
     ll = shelf["lane_layout"]
-    origin = str(ll.get("origin", "front_bottom_center"))
+    origin = str(ll.get("origin", "front_bottom_left"))
+    if origin != "front_bottom_left":
+        raise ValueError(f"仅支持 v2.0 front_bottom_left 通道原点约定，当前为 {origin!r}")
 
     if resolved:
         out: Dict[str, Dict[str, Any]] = {}
@@ -170,11 +172,11 @@ def resolve_shelf_lanes(layout: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     pitch_x = float(uc.get("pitch_x_m", 0.112))
     pitch_z = float(uc.get("pitch_z_m", 0.320))
     front_y = float(uc.get("front_y_m", 0.0))
-    c_off = [float(v) for v in uc.get("center_offset_m", [0.0, 0.0, -0.140])]
+    c_off = [float(v) for v in uc.get("center_offset_m", [-0.0525, 0.0, -0.140])]
 
     tp = ll.get("two_point_anchors") or {}
-    p0 = [float(v) for v in tp.get("first_lane_L1_C1_xyz_m", [-0.392, 0.0, -0.620])]
-    p1 = [float(v) for v in tp.get("last_lane_L4_C8_xyz_m", [0.392, 0.0, 0.340])]
+    p0 = [float(v) for v in tp.get("first_lane_L1_C1_xyz_m", [-0.4445, 0.0, -0.620])]
+    p1 = [float(v) for v in tp.get("last_lane_L4_C8_xyz_m", [0.3395, 0.0, 0.340])]
 
     lanes: Dict[str, Dict[str, Any]] = {}
     for layer in range(1, num_layers + 1):
@@ -328,6 +330,7 @@ class ShelfLocator:
         image_bgr: np.ndarray,
         camera_matrix: np.ndarray,
         dist_coeffs: np.ndarray,
+        pose_refiner: Optional[Callable[..., np.ndarray]] = None,
     ) -> Tuple[np.ndarray, List[AprilTagDetection]]:
         """检测货架上的 AprilTag，解算 camera ← shelf_base 的 4×4 变换 T_cam_shelf。"""
         tags_cfg = self.layout.get("apriltags") or {}
@@ -431,52 +434,42 @@ class ShelfLocator:
             t_cam_shelf = np.eye(4, dtype=np.float64)
             t_cam_shelf[:3, :3] = cv2.Rodrigues(rvec)[0]
             t_cam_shelf[:3, 3] = tvec.ravel()
-            return t_cam_shelf, matched_dets
-
-        if single_tag_poses:
+        elif single_tag_poses:
             rot_mean = Rotation.from_matrix([p[:3, :3] for p in single_tag_poses]).mean()
             t_mean = np.mean([p[:3, 3] for p in single_tag_poses], axis=0)
             t_cam_shelf = np.eye(4, dtype=np.float64)
             t_cam_shelf[:3, :3] = rot_mean.as_matrix()
             t_cam_shelf[:3, 3] = t_mean
-            return t_cam_shelf, matched_dets
+        else:
+            raise RuntimeError("AprilTag 货架位姿 PnP 求解失败")
 
-        raise RuntimeError("AprilTag 货架位姿 PnP 求解失败")
+        if pose_refiner is not None:
+            t_cam_shelf = pose_refiner(t_cam_shelf, all_obj, all_img, camera_matrix, dist_coeffs)
+        return t_cam_shelf, matched_dets
 
     def lane_front_corners_in_shelf(self, lane_id: str) -> Tuple[np.ndarray, float]:
         """返回指定通道正面 4 角在 shelf_base 下的 3D 坐标（顺时针 TL, TR, BR, BL）与宽高比。"""
         if lane_id not in self.lanes:
-            raise KeyError(
-                f"未知通道编号 {lane_id!r}，可选范围：L1_C1 .. L4_C8"
-            )
+            keys = list(self.lanes)
+            hint = f"{keys[0]} .. {keys[-1]}" if keys else "无"
+            raise KeyError(f"未知通道编号 {lane_id!r}，可选范围：{hint}（共 {len(keys)} 个）")
         lane = self.lanes[lane_id]
         geom = lane["geometry_m"]
         w = float(geom["width_x"])
         h = float(geom["height_z"])
-        origin = str(lane.get("origin", "front_bottom_center"))
+        origin = str(lane.get("origin", "front_bottom_left"))
+        if origin != "front_bottom_left":
+            raise ValueError(f"仅支持 v2.0 front_bottom_left 通道原点约定，当前为 {origin!r}")
 
-        if origin == "front_bottom_left":
-            local_corners = np.array(
-                [
-                    [0.0, 0.0, h],  # TL
-                    [w, 0.0, h],    # TR
-                    [w, 0.0, 0.0],  # BR
-                    [0.0, 0.0, 0.0],  # BL
-                ],
-                dtype=np.float64,
-            )
-        else:
-            # v1.0 front_bottom_center
-            hw = w / 2.0
-            local_corners = np.array(
-                [
-                    [-hw, 0.0, h],   # TL
-                    [hw, 0.0, h],    # TR
-                    [hw, 0.0, 0.0],  # BR
-                    [-hw, 0.0, 0.0], # BL
-                ],
-                dtype=np.float64,
-            )
+        local_corners = np.array(
+            [
+                [0.0, 0.0, h],  # TL
+                [w, 0.0, h],    # TR
+                [w, 0.0, 0.0],  # BR
+                [0.0, 0.0, 0.0],  # BL
+            ],
+            dtype=np.float64,
+        )
 
         pose = lane["pose_in_shelf_base"]
         t_shelf_lane = _xyz_rpy_deg_to_matrix(pose["xyz_m"], pose["rpy_deg"])
@@ -510,9 +503,12 @@ class ShelfLocator:
         lane_id: str,
         camera_matrix: np.ndarray,
         dist_coeffs: np.ndarray,
+        pose_refiner: Optional[Callable[..., np.ndarray]] = None,
     ) -> Tuple[np.ndarray, float, np.ndarray]:
         """AprilTag 端到端定位货架并投影指定通道 4 角，返回 (corners_4x2, aspect_ratio, T_cam_shelf)。"""
-        t_cam_shelf, _ = self.locate_shelf_in_camera(image_bgr, camera_matrix, dist_coeffs)
+        t_cam_shelf, _ = self.locate_shelf_in_camera(
+            image_bgr, camera_matrix, dist_coeffs, pose_refiner=pose_refiner
+        )
         corners_px, aspect_ratio = self.project_lane_corners(
             lane_id, t_cam_shelf, camera_matrix, dist_coeffs
         )
