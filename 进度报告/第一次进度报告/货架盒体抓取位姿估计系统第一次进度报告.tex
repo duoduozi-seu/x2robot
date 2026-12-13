@@ -1,0 +1,605 @@
+% !TEX program = xelatex
+\documentclass[UTF8, a4paper, 12pt]{ctexart}
+
+%%%%%% 导入常用宏包 %%%%%%
+\usepackage{geometry}
+\geometry{left=2.5cm, right=2.5cm, top=2.5cm, bottom=2.5cm, headheight=15pt}
+
+\usepackage{graphicx}
+\usepackage{amsmath, amssymb}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage[colorlinks=true, linkcolor=rosblue, citecolor=rosblue, urlcolor=rosblue]{hyperref}
+\usepackage{indentfirst}
+\usepackage{titlesec}
+\usepackage{titletoc}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{needspace}
+\usepackage{placeins}
+\usepackage{subcaption}
+\usepackage{tcolorbox}
+\usepackage{caption}
+
+% 图表标题样式微调
+\captionsetup{font={small}, labelfont={bf, color=rosblue}}
+
+% PDF属性设置
+\hypersetup{
+    pdftitle={基于RGB与立体视觉的货架盒体抓取位姿估计系统——第一次项目进度报告},
+    pdfauthor={周艺舵},
+    pdfsubject={第一次项目进度报告},
+    pdfkeywords={RGB-立体视觉融合, 6-DoF位姿估计, RF-DETR, SAM2, FoundationStereo, RANSAC, 货架建模},
+    pdfcreator={XeLaTeX},
+    pdfproducer={XeLaTeX}
+}
+
+% 颜色定义（沿用模板蓝白渐变体系）
+\definecolor{rosblue}{RGB}{0,113,188}
+\definecolor{rosgreen}{RGB}{70,130,185}
+\definecolor{rosorange}{RGB}{120,165,210}
+\definecolor{casblue}{RGB}{0,64,150}
+\definecolor{lightbluebg}{RGB}{240,248,255}
+\definecolor{darkblueframe}{RGB}{0,100,180}
+\definecolor{softgray}{RGB}{95,110,125}
+
+% tcolorbox 摘要/要点卡片定义
+\newtcolorbox{theorybox}[1][]{%
+    colback=lightbluebg,
+    colframe=darkblueframe,
+    fonttitle=\bfseries,
+    coltitle=white,
+    rounded corners,
+    boxrule=0.8pt,
+    title={#1},
+    left=10pt,
+    right=10pt,
+    top=6pt,
+    bottom=6pt,
+    before skip=1em,
+    after skip=1.2em
+}
+
+% 表格行距设置
+\renewcommand{\arraystretch}{1.3}
+
+% 标题格式设置（左对齐，颜色逐级渐浅，一级标题带底线）
+\setcounter{secnumdepth}{3}
+\titleformat{\section}{\Large\bfseries\color{rosblue}}{\thesection}{1em}{}[{\vspace{0.45em}\color{rosblue}\hrule height 0.6pt}]
+\titleformat{\subsection}{\large\bfseries\color{rosgreen}}{\thesubsection}{1em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries\color{rosorange}}{\thesubsubsection}{1em}{}
+
+\titlespacing*{\section}{0pt}{1.5em}{0.8em}
+\titlespacing*{\subsection}{0pt}{1.1em}{0.55em}
+\titlespacing*{\subsubsection}{0pt}{0.9em}{0.35em}
+
+% 目录格式设置（黑色）
+\titlecontents{section}[1.5em]{\bfseries}{\contentslabel{1.5em}}{\hspace*{-1.5em}}{\titlerule*[0.5pc]{.}\contentspage}
+\titlecontents{subsection}[3.5em]{\normalsize}{\contentslabel{1.8em}}{\hspace*{-1.8em}}{\titlerule*[0.5pc]{.}\contentspage}
+\titlecontents{subsubsection}[6.4em]{\small}{\contentslabel{2.8em}}{\hspace*{-2.8em}}{\titlerule*[0.5pc]{.}\contentspage}
+
+% 列表样式
+\setlist{itemsep=2pt, parsep=2pt, topsep=3pt}
+\setlist[enumerate]{label=\arabic*., itemsep=2pt, parsep=1pt}
+\setlist[itemize]{label=$\bullet$, itemsep=2pt, parsep=1pt}
+
+\setlength{\parindent}{2em}
+
+% 页眉页脚设置（保留原始大小写，避免页脚文字重叠）
+\pagestyle{fancy}
+\renewcommand{\sectionmark}[1]{\markboth{\thesection\ \ #1}{}}
+\fancyhf{}
+\fancyhead[L]{\small\color{softgray}\leftmark}
+\fancyhead[R]{\small\color{softgray}\thepage}
+\fancyfoot[L]{\footnotesize 中国科学院工业人工智能研究所}
+\fancyfoot[C]{\footnotesize 项目进度报告}
+\fancyfoot[R]{\footnotesize 汇报人：周艺舵 \ 黄奕俊 \ 江雨哲}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\begin{document}
+
+% ==================== 封面页 ====================
+\begin{titlepage}
+    % 左上角高清研究所 Logo
+    \begin{tikzpicture}[remember picture, overlay]
+        \node[anchor=north west, xshift=1.4cm, yshift=-1.1cm] at (current page.north west) {%
+            \includegraphics[height=1.85cm]{images/cas_iaii_logo.png}%
+        };
+    \end{tikzpicture}
+
+    \vspace*{5.0cm}
+
+    \begin{center}
+        {\color{rosblue}\rule{0.88\textwidth}{1.4pt}}
+        \vspace{1.1cm}
+
+        {\fontsize{23pt}{32pt}\selectfont\bfseries\color{casblue}
+            基于 RGB 与立体视觉的\\[0.35em]
+            货架盒体抓取位姿估计系统
+        }
+
+        \vspace{0.75cm}
+        {\Large\bfseries\color{rosgreen} 项目进度报告}
+
+        \vspace{1.1cm}
+        {\color{rosblue}\rule{0.88\textwidth}{0.7pt}}
+    \end{center}
+
+    \vspace{3.8cm}
+
+    \begin{center}
+        \renewcommand{\arraystretch}{1.65}
+        \large
+        \begin{tabular}{>{\bfseries\color{casblue}}r@{\quad}l}
+            所属单位： & 中国科学院工业人工智能研究所 \\
+            报告阶段： & 阶段进度汇报 \\
+            汇\ 报\ 人： & 周艺舵 \ 黄奕俊 \ 江雨哲 \\
+            汇报日期： & 2026年12月 \\
+        \end{tabular}
+    \end{center}
+
+    % \vfill
+
+    % \begin{center}
+    %     \small\color{softgray}
+    %     多传感器标定 $\cdot$ 货架空间建模 $\cdot$ RF-DETR/SAM2 感知 $\cdot$ FoundationStereo 立体几何重建
+    % \end{center}
+\end{titlepage}
+
+% ==================== 目录页 ====================
+\thispagestyle{empty}
+{\hypersetup{linkcolor=black}
+\tableofcontents
+}
+\clearpage
+
+% ==================== 正文 ====================
+\setcounter{page}{1}
+\pagenumbering{arabic}
+\pagestyle{fancy}
+
+\section{项目背景与系统总体架构}
+
+\subsection{任务场景与核心难点}
+
+面向自动化仓储与商超补货/分拣场景，双臂轮式机器人需要从多层多列货架料道中稳定、准确地抓取规则盒体（如密集陈列的咖啡胶囊盒）。尽管货架与盒体在物理形态上具有较强的结构化先验，但真机部署环境仍面临以下四类核心视觉感知难题：
+
+\begin{enumerate}
+    \item \textbf{视角透视畸变与多料道密集干扰}：机器人头部相机以俯视或斜视角度观测不同层高、不同列位的料道时，目标盒体在原始彩色图像中呈现显著的梯形透视变形与尺度变化；相邻料道及堆叠盒体紧贴排列，常规二维检测器容易发生槽位误判或邻盒串扰。
+    \item \textbf{无纹理/深色盒面深度退化与噪声干扰}：深色包装盒前端面纹理稀疏、局部反光，传统双目块匹配易产生深度空洞。此外，常规 RGB-D 相机易受环境光照干扰，所获深度图噪声大且盒体边缘飞点显著，难以满足毫米级三维平面中心与表面法线估计精度要求。
+    \item \textbf{多传感器空间基准统一困难}：机器人头部同时集成单目彩色相机与宽视场鱼眼双目相机，二者光学模型、分辨率及安装位置均不相同，必须实现高精度的联合标定与跨相机三维对齐，才能将二维语义掩膜无偏映射到三维空间点云。
+    \item \textbf{现场货架部署与标定易错性}：货架结构尺寸、通道排布及贴附视觉标志物（AprilTag）的朝向在现场常需快速测绘与复用，若依赖人工手算三维刚体变换与旋转角，极易引入坐标符号错误或贴附朝向偏差，导致自动定位失效。
+\end{enumerate}
+
+针对上述挑战，本阶段构建了一套融合\textbf{单目高分辨彩色语义感知}与\textbf{鱼眼双目深度立体几何重建}的端到端六自由度（6-DoF）抓取位姿估计系统，并配套研制了面向工程部署的离线可视化货架槽位与 AprilTag 标注工具。
+
+\subsection{端云协同双服务总体架构}
+
+为兼顾机器人本体端实时控制可靠性与视觉基础大模型的算力需求，系统采用职责解耦的\textbf{端云协同架构}，在机器人本体工控机与局域网独立 GPU 推理服务器之间划分清晰边界：
+
+\begin{itemize}
+    \item \textbf{机器人本体端（感知调度与几何真源）}：负责同步采集单目彩色图像（$1280\times 720$）与鱼眼双目立体图像（左右各 $1280\times 960$），读取机器人运动学坐标系实时变换关系（$\mathrm{base\_link}$ 至头部彩色相机光学系），并在本地完成鱼眼双目极线校正、基于 AprilTag 的货架精定位与通道正视透视裁剪。远端推理返回二维掩膜与稠密视差图后，全部标定参数解析、跨相机三维点云对齐、RANSAC 前端面拟合、6-DoF 末端抓姿合成及四段执行路点规划均在本体端闭环完成。所有相机标定与货架几何真源仅在本体端唯一维护，避免多端配置漂移。
+    \item \textbf{独立 GPU 推理端（双服务解耦部署）}：将高算力视觉模型拆分为两个相互独立的服务进程——\textbf{二维选盒与分割服务}（部署 RF-DETR 目标检测器与 SAM2 交互式分割模型）与\textbf{立体视差估计服务}（常驻部署 FoundationStereo 双目基础模型）。双服务完全解耦且不依赖机器人坐标系与标定数据：视差服务可长期无头常驻，检测服务在切换模型权重或人工校验模式时可秒级热重启；在调度策略上既支持“先选盒、空料道早退、有目标再估视差”的串行节能模式，也支持全自动工况下的双端口并发加速模式。
+\end{itemize}
+
+\subsection{RGB 与立体视觉融合算法总流程}
+
+系统的完整双输入流感知与 6-DoF 位姿生成流程如图~\ref{fig:pipeline} 所示。整套算法由\textbf{单目 RGB 语义检测分割流}、\textbf{鱼眼双目几何重建流}及\textbf{融合拟合与位姿输出后端}三大部分构成：单目流通过前视透视归一化显著降低检测与槽位判别难度，再经逆透视投影回原图驱动 SAM2 输出像素级盒面掩膜；双目流通过鱼眼极线校正与 FoundationStereo 获取高稠密视差图，经重投影矩阵 $Q$ 转为三维点云；最终通过标定外参将双流严格融合于统一坐标系下，利用 RANSAC 拟合盒体前端面中心与入盒内法线，变换至机器人基座系并叠加抓取偏置，生成可直接用于执行的 6-DoF 末端（TCP）位姿与四段无碰撞轨迹。
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.98\textwidth]{images/grasp_pipeline_rfdetr.png}
+    \caption{基于 RGB 与立体视觉融合的货架盒体 6-DoF 抓取位姿估计算法总体流程图}
+    \label{fig:pipeline}
+\end{figure}
+
+\clearpage
+\section{头部多相机标定与货架坐标系建模}
+
+\subsection{头部三目感知系统联合标定}
+
+机器人头部感知模组由一个前向单目彩色相机与一对宽视场鱼眼双目相机组成。单目彩色相机具有更高的角分辨率与较低畸变，适合 AprilTag 精定位、RF-DETR 目标检测与 SAM2 精细分割；鱼眼双目相机视野覆盖范围广，能够同步观测多层货架与近场空间，负责全场景稠密三维重建。
+
+为将双目点云精确对齐至单目彩色像素平面，项目采用 $12\times 9$ 格 ChArUco 标定板（棋盘格边长 $15\text{ mm}$，内部编码边长 $11.25\text{ mm}$），在货架工作距离范围内同步采集 28 组三目多姿态标定图像，完成全链路联合标定：
+\begin{enumerate}
+    \item \textbf{鱼眼双目内参与立体外参标定}：采用等距（Equidistant）鱼眼畸变模型分别标定左右鱼眼相机内参与四参数畸变系数，并联合优化右目相对左目的刚体旋转与平移，标定得双目基线长度为 $60.38\text{ mm}$。
+    \item \textbf{鱼眼极线校正与重投影矩阵构建}：将左右鱼眼视图重映射至等效水平视场角 $100^\circ$、分辨率 $1280\times 960$ 的标准针孔共面极线图像（等效焦距 $f=537.02\text{ px}$），同步求解三维重投影矩阵 $Q$。校正后的双目图像极线严格水平对齐（如图~\ref{fig:rectified_stereo} 所示），可直接作为 FoundationStereo 模型的标准输入。
+    \item \textbf{单目彩色相机及跨相机外参联合标定}：单目彩色相机采用 8 参数有理多项式畸变模型（分辨率 $1280\times 720$，焦距 $f_x=721.16\text{ px},\ f_y=720.88\text{ px}$），结合三目同步角点联合求解校正后左目至单目彩色相机光学系的刚体变换外参 $T_{\text{rgb}\leftarrow\text{rect\_left}}$，其平移分量为 $[-29.90,\ -28.12,\ +6.06]\text{ mm}$。
+\end{enumerate}
+
+标定定量精度汇总如表~\ref{tab:calib_quality} 所示。各相机重投影均方根误差均控制在 $0.24\text{ px}$ 以内，极线校正后基于 1148 个验证角点实测的垂直极线残差中位数仅为 $0.135\text{ px}$（95 分位仅 $0.623\text{ px}$），三目采图最大时间同步偏差为 $16.23\text{ ms}$，为后续亚毫米级局部平面拟合奠定了坚实几何基础。
+
+\begin{table}[htbp]
+    \centering
+    \caption{头部三目视觉系统联合标定参数与精度验收指标}
+    \label{tab:calib_quality}
+    \small
+    \setlength{\tabcolsep}{5pt}
+    \begin{tabularx}{\textwidth}{l>{\raggedright\arraybackslash}Xcc}
+        \toprule
+        \textbf{标定项 / 验收指标} & \textbf{模型与配置说明} & \textbf{标定结果} & \textbf{单位} \\
+        \midrule
+        标定板与有效样本量 & ChArUco $12\times 9$（格宽 $15\text{ mm}$） & 28 & 组样本 \\
+        左鱼眼相机内参重投影 RMS & $1280\times 960$，等距鱼眼模型 & 0.221 & px \\
+        右鱼眼相机内参重投影 RMS & $1280\times 960$，等距鱼眼模型 & 0.237 & px \\
+        鱼眼双目联合标定 RMS & 双目基线长度 $60.38\text{ mm}$ & 0.210 & px \\
+        单目彩色相机联合标定 RMS & $1280\times 720$，有理多项式畸变 & 0.224 & px \\
+        极线校正垂直偏差（中位数） & 1148 个跨视图角点实测检验 & 0.135 & px \\
+        极线校正垂直偏差（95 分位） & 校正后等效焦距 $537.02\text{ px}$ & 0.623 & px \\
+        校正左目 $\to$ 彩色外参平移 & 刚体变换 $T_{\text{rgb}\leftarrow\text{rect\_left}}$ & $[-29.90,\,-28.12,\,+6.06]$ & mm \\
+        三目同步采图最大时间偏差 & 标定采图阶段估算值 & 16.23 & ms \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{images/exp_rectified_stereo.png}
+    \caption{鱼眼双目极线校正效果可视化验证（绿色虚线为等高水平参考线，货架横梁与 AprilTag 角点在左右视图间实现亚像素级行对齐）}
+    \label{fig:rectified_stereo}
+\end{figure}
+
+\subsection{货架四级层级坐标系建模}
+
+为了使货架几何先验既便于现场使用卷尺直观测绘，又能无缝服务于自动定位与多料道透视裁剪，系统建立了一套严格遵循右手定则的四级刚体层级坐标系模型：
+
+\begin{equation}
+    T_{\text{base}\leftarrow\text{lane}}
+    = T_{\text{base}\leftarrow\text{cam}}
+    \cdot T_{\text{cam}\leftarrow\text{tag}}
+    \cdot T_{\text{tag}\leftarrow\text{shelf}}
+    \cdot T_{\text{shelf}\leftarrow\text{lane}}
+\end{equation}
+
+各级坐标系的物理定义与轴向约定如下：
+\begin{itemize}
+    \item \textbf{机器人基座坐标系（$\mathrm{base\_link}$）}：全局统一规划基准，$+X$ 指向机器人正前方（朝向货架），$+Y$ 指向机器人左侧，$+Z$ 竖直向上。所有最终抓取位姿与执行轨迹均统一表达于该坐标系下。
+    \item \textbf{单目彩色相机光学系（$\mathrm{cam}$）}：由机器人本体运动学标定树实时提供 $T_{\text{base}\leftarrow\text{cam}}$，光学轴遵循 $+X$ 向右、$+Y$ 向下、$+Z$ 沿光轴朝前。
+    \item \textbf{货架正面基准系（$\mathrm{shelf\_base}$）}：原点位于货架正面外框几何中心；面对货架观测时，$+X$ 水平向右（沿列号 $C_1 \to C_n$ 递增），$+Y$ 垂直货架正面指向货架内部（进槽方向），$+Z$ 竖直向上（沿层号 $L_1 \to L_m$ 递增）。
+    \item \textbf{单通道局部坐标系（$\mathrm{lane\_base}$）}：原点定义为每个通道开口前沿的\textbf{左下内角}，三轴方向与 $\mathrm{shelf\_base}$ 保持一致。由此，任一通道开口的四个三维角点均可由其左下内角坐标 $(x_0, 0, z_0)$ 与开口净宽 $W$、净高 $H$ 直接解析生成，无需逐点手算。
+    \item \textbf{货架标志物系（$\mathrm{apriltag}$）}：在货架正面横梁平面粘贴高对比度 AprilTag 标签，其与 $\mathrm{shelf\_base}$ 的双向刚体变换矩阵保持严格互逆一致，支撑多标签联合求解货架全局位姿。
+\end{itemize}
+
+在当前阶段实机验证所用的 $3\times 3$ 试验货架中，单个通道开口净宽 $216\text{ mm}$、净高 $250\text{ mm}$，列间隔板厚 $65\text{ mm}$、层间板厚 $53\text{ mm}$，左右外框边距各 $35.5\text{ mm}$、上下外框边距各 $60\text{ mm}$；由此可解析推导货架总外框尺寸为宽 $849\text{ mm}\times$ 高 $976\text{ mm}$，相邻列横距 $281\text{ mm}$、相邻层层距 $303\text{ mm}$。中层横梁对称平贴两张黑框边长 $50\text{ mm}$ 的 \texttt{tag25h9} 标签：4 号标签位于中右横梁（相对货架中心 $X=+364.0\text{ mm},\ Z=-151.5\text{ mm}$，顺时针 $0^\circ$），8 号标签位于中左横梁（$X=-198.0\text{ mm},\ Z=-151.5\text{ mm}$，顺时针 $90^\circ$）。该参数化建模体系同样直接兼容 $4\times 8$ 等更大规模的多层多列货架扩展。
+
+\subsection{可视化货架槽位与 AprilTag 标注工具}
+
+在早期真机联调中，人工测量货架尺寸、换算全部通道坐标以及填写 AprilTag 三维欧拉角与逆变换矩阵既耗时又极易出错——特别是平贴 AprilTag 旋转 $90^\circ/180^\circ/270^\circ$ 时，手算旋转矩阵极易出现绕轴方向颠倒或定位后端角点起始顺序不匹配的问题，导致通道透视投影整体翻面或偏离。为此，本阶段专门设计并实现了一款\textbf{零外网依赖的纯离线网页式可视化货架槽位与 AprilTag 标注工具}，并在交互流程中内置多项防呆机制以降低现场配置出错率。
+
+\begin{theorybox}[可视化标注工具核心功能与防呆设计]
+\begin{enumerate}
+    \item \textbf{参数化规则网格自动推导}：操作人员仅需按卷尺实测输入层数、每层列数、通道净宽/净高、列间与层间隔板厚度（外框边距留空时自动沿用隔板厚度），工具即可实时在 X--Z 正视图中重绘货架外框与全部通道开口，并自动计算每个通道左下内角相对货架中心的精确三维坐标，彻底杜绝手工累加误差。
+    \item \textbf{所见即所得的交互正视图与测量引导}：主界面提供交互式矢量正视图，支持一键叠加 100~mm 标尺网格与横距/层距标注线；点击任意通道即可高亮显示其 $\mathrm{lane\_base}$ 局部坐标轴、左下内角精确坐标，并在左下角联动展示“开口净宽/净高测量端点示意图”，确保现场卷尺测量口径与算法几何定义一致。
+    \item \textbf{AprilTag 实物码图四角度直观选贴与防呆校验}：标注人员无需理解任何三维欧拉角或旋转矩阵定义，只需在正视图上直接点击标志物中心（自动反算毫米坐标）或填入实测 $X/Z$ 位置，选定码族与编号后，弹窗即实时生成该编号的\textbf{真实 AprilTag 编码图案}并按顺时针 $0^\circ, 90^\circ, 180^\circ, 270^\circ$ 四种朝向并列呈现。操作人员面对实物货架直接点选与实物一致的图案即可，工具自动适配当前视觉定位后端的角点顺序约定，并同步求解互逆的双向三维刚体变换；同时，新增标签默认不预选旋转方向，若未选定 AprilTag 旋转朝向即点击保存，系统将立即拦截提交并弹出提示引导补选，防止误写入导致定位翻面。
+    \item \textbf{全链路合法性校验、旧版保护与写前安全备份}：在参数编辑与落盘环节内置正值/有限值输入拦截、同码族重复 ID 校验、通道超出外框自动越界告警、不兼容码族自动置灰，以及对含手工单格微调的历史布局自动锁定防误覆盖等防呆保护；点击保存时强制弹出\textbf{写前确认与结构化预览弹窗}，核对确认后自动将磁盘原有配置备份为独立副本再执行原子写入，避免误操作破坏现场配置。
+\end{enumerate}
+\end{theorybox}
+
+图~\ref{fig:shelf_tool_main} 展示了该可视化标注工具运行时的主界面正视图。可以清晰看到 $3\times 3$ 货架正面网格、100~mm 辅助网格线、横距（$281\text{ mm}$）与层距（$303\text{ mm}$）动态尺寸标尺、货架中心坐标系 $\mathrm{shelf\_base}$、当前选中通道 $L_1\_C_2$ 的局部坐标系 $\mathrm{lane\_base}$ 及其左下内角坐标（$X=-108\text{ mm},\ Z=-428\text{ mm}$），两张平贴 AprilTag（\#8 与 \#4）均以实际编码图案按真实比例与实际贴附朝向渲染在横梁对应位置上。
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.88\textwidth]{images/shelf_tool_main.png}
+    \caption{货架可视化标注工具主界面（叠加 100~mm 网格与横距/层距标尺，联动显示选中通道坐标系与净尺寸测量示意）}
+    \label{fig:shelf_tool_main}
+\end{figure}
+
+图~\ref{fig:shelf_tool_modals} 进一步展示了工具的两大核心交互弹窗：图~\ref{fig:shelf_tool_modals}(a) 为编辑 8 号标签时的四角度码图直观选择界面，系统自动根据码族与编号实时生成真实编码图案并突出高亮当前选中的顺时针 $90^\circ$ 贴法（未选择旋转方向时将禁止保存并弹出提示），同时在右侧栏底部实时提示当前激活的定位后端；图~\ref{fig:shelf_tool_modals}(b) 为“预览并保存”阶段的写前确认弹窗，顶部清晰汇总通道数量与有效可定位标签数，明确提示写前自动备份机制，并支持人工二次核验生成的完整结构化几何数据，显著降低了现场反复部署与切换货架规格的出错风险。
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}[t]{0.57\textwidth}
+        \centering
+        \includegraphics[height=5.3cm]{images/shelf_tool_tag_modal.png}
+        \caption{AprilTag 四角度实物码图直观选贴弹窗}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.41\textwidth}
+        \centering
+        \includegraphics[height=5.3cm]{images/shelf_tool_save_modal.png}
+        \caption{写前校验汇总与自动备份预览弹窗}
+    \end{subfigure}
+    \caption{货架可视化标注工具核心交互弹窗实拍截图}
+    \label{fig:shelf_tool_modals}
+\end{figure}
+
+\section{RGB 与立体视觉融合的 6-DoF 抓取位姿估计算法}
+
+\subsection{输入流一：单目 RGB 通道归一化、RF-DETR 检测与 SAM2 分割}
+
+\subsubsection{基于竖直先验约束的 4-DoF 货架精定位}
+
+在全自动运行模式下，系统首先从单目彩色原图中检测货架横梁上的全部可见 AprilTag 角点，并结合货架几何模型中的标签先验坐标构建多标签联合 PnP 问题，求取货架相对相机的初始位姿。然而，当观测距离较远、视角偏斜或视野内仅可见单个小尺寸标签时，常规 6-DoF PnP 极易受像素检测噪声影响，产生平面俯仰/滚转抖动甚至平面翻转歧义。
+
+考虑到物理货架竖直放置于水平地面，其正面基准系 $\mathrm{shelf\_base}$ 的 $+Z$ 轴与机器人基座系 $\mathrm{base\_link}$ 的 $+Z$ 轴天然保持严格平行且同向，系统引入了\textbf{基于重力竖直先验的 4-DoF 约束位姿精修}：将货架相对相机的旋转矩阵约束为仅含水平偏航角 $\psi$ 的单自由度参数化形式：
+\begin{equation}
+    R_{\text{cam}\leftarrow\text{shelf}}(\psi) = R_{\text{cam}\leftarrow\text{base}} \cdot R_z(\psi)
+\end{equation}
+其中 $R_{\text{cam}\leftarrow\text{base}}$ 由机器人头部运动学实时给出。求解时，首先在多个候选偏航角下利用去畸变归一化射线进行线性最小二乘求解以消除单标签翻转歧义，随后采用非线性最小二乘联合最小化全部可见 AprilTag 角点的像素重投影误差，同步精修 4 个未知量 $(\psi, t_x, t_y, t_z)$。该约束将 6-DoF 自由度压缩为 4-DoF，显著抑制了货架投影框的上下倾斜漂移。
+
+\subsubsection{通道正视透视变换（单应性映射 \texorpdfstring{$H$}{H}）}
+
+确定目标料道后，系统将目标通道开口的四个三维角点（左上、右上、右下、左下）由货架系投影至单目彩色原图像素平面（同时在未贴标调试阶段亦支持人工依次点选四个角点的交互模式）。根据货架模型中该通道的物理宽高比 $r = W / H_{\text{lane}}$，将目标前视图长边固定归一化为 $640\text{ px}$，由此求解原图四角点到标准矩形前视图四角点的 $3\times 3$ 透视单应性矩阵 $H$：
+\begin{equation}
+    \tilde{\mathbf{u}}_{\text{warp}} \sim H \, \tilde{\mathbf{u}}_{\text{orig}}
+\end{equation}
+通过透视重映射生成的通道前视裁剪图消除了相机俯仰与左右偏角带来的梯形畸变，使得不同层高、不同列位的料道在检测器输入端具有高度一致的正视几何形态与稳定像素尺度。
+
+\subsubsection{RF-DETR 目标检测与九宫格优先级选槽}
+
+在前视裁剪图上，远端二维感知服务调用 \textbf{RF-DETR} 实时目标检测模型识别料道内的全部可见盒体边界框。相较于传统锚框检测架构，RF-DETR 基于端到端 Transformer 检测范式，无需后处理非极大值抑制（NMS）调参，在密集紧贴堆叠的盒体场景下具有出色的抗粘连能力与高推理帧率（单帧平均约 $22.4\text{ ms}$）。
+
+为实现有序防倒塌取货，系统将通道前视图按宽向 $[0.35,\ 0.30,\ 0.35]$（左、中、右三列）与高向 $[0.40,\ 0.30,\ 0.30]$（顶、中、底三排）划分为 $3\times 3$ 九宫格槽位：顶排编号为 7、8、9，中排为 4、5、6，底排为 1、2、3。每个检测框依据其中心点落入对应槽位；选盒策略默认遵循\textbf{“由上至下、由左至右”}的物理安全顺序（$7 \to 8 \to 9 \to 4 \to 5 \to 6 \to 1 \to 2 \to 3$）优先选取最高层的首个有效盒体，避免抽取下层盒体导致上方堆叠倾倒。若当前通道所有槽位均为空，系统立即早退返回空料道状态，直接跳过后续分割与高开销双目视差推理。
+
+\subsubsection{逆透视回原图（\texorpdfstring{$H^{-1}$}{H\textasciicircum-1}）与 SAM2 精细分割}
+
+选定单个目标盒体后，为避免在透视重采样图像上进行分割导致边缘插值模糊或与后续三维点云坐标失配，系统利用逆单应性矩阵 $H^{-1}$ 将前视图中的目标矩形框四个顶点映射回单目彩色原图，还原为贴合原图透视形态的斜四边形，并计算其原图轴对齐外接框与四边形中心点坐标。随后将该\textbf{外接框提示与中心正样本点提示}联合输入 \textbf{SAM2} 模型，在原始高分辨率彩色图上提取目标盒体前端面的像素级二值掩膜。中心正样本点的引入有效约束了 SAM2 的语义归属，即使目标盒体与相邻同色盒体零间隙紧贴，也能稳定隔离出单一目标前端面而避免掩膜外溢。
+
+\subsection{输入流二：鱼眼双目极线校正与 FoundationStereo 几何重建}
+
+\subsubsection{鱼眼双目极线校正与 FoundationStereo 稠密视差估计}
+
+与单目流并行或按需触发，本体端利用标定映射表对左右鱼眼原始图像进行去畸变与共面极线校正，生成 $1280\times 960$ 标准立体像对。为避免有损图像压缩伪影破坏亚像素立体匹配精度，像对采用无损格式传输至独立 GPU 推理端。
+
+立体视差服务调用面向开放场景具备极强零样本泛化能力的 \textbf{FoundationStereo} 立体匹配基础模型，在 $1280\times 960$ 原分辨率下采用半精度浮点（FP16）推理输出左目稠密视差图 $D(u, v)$。相比传统半全局匹配（SGM）算法，FoundationStereo 能够在弱纹理深色纸盒、金属货架细隔板以及局部反光区域恢复出高度平滑且边界锐利的视差分布，无深度空洞，经高速无损压缩后回传本体端。
+
+\subsubsection{三维重投影与跨相机掩膜点云对齐}
+
+本体端接收到稠密视差图后，利用标定得到的 $4\times 4$ 重投影矩阵 $Q$ 将每个有效视差像素 $(u_L, v_L, d)$ 转换为校正左目坐标系下的三维空间点 $\mathbf{p}_{\text{rect\_left}} = [X_L, Y_L, Z_L]^\top$：
+\begin{equation}
+    \begin{bmatrix} X \\ Y \\ Z \\ W \end{bmatrix}
+    = Q \begin{bmatrix} u_L \\ v_L \\ d \\ 1 \end{bmatrix},
+    \qquad
+    \mathbf{p}_{\text{rect\_left}} = \frac{1}{W} \begin{bmatrix} X \\ Y \\ Z \end{bmatrix}
+\end{equation}
+过滤超出有效工作距离范围（$0.10\text{ m} \sim 2.50\text{ m}$）的无效点后，通过联合标定外参将三维点云统一变换至单目彩色相机光学系：
+\begin{equation}
+    \mathbf{p}_{\text{cam}} = R_{\text{rgb}\leftarrow\text{rect\_left}} \, \mathbf{p}_{\text{rect\_left}} + \mathbf{t}_{\text{rgb}\leftarrow\text{rect\_left}}
+\end{equation}
+随后，结合单目彩色相机内参与 8 参数畸变模型，将全部三维点云精确投影至单目彩色二维像素平面。为消除盒体物理轮廓处的深度跃变飞点与分割边界混叠误差，系统先对 SAM2 输出的原始掩膜执行 $3\text{ px}$ 轻度形态学内缩腐蚀，再筛取投影落入腐蚀后掩膜内部的三维点云，得到纯净的目标盒体前端面三维点集。
+
+\subsection{前端面 RANSAC 拟合、6-DoF 位姿构建与四段轨迹定义}
+
+\subsubsection{离群点抑制与 RANSAC 前端面几何拟合}
+
+由于货架隔板边缘或强反光局部仍可能混入少量深度跳变点，前端面几何拟合采用两级稳健估计策略：
+\begin{enumerate}
+    \item \textbf{深度粗差剔除}：计算掩膜内点云深度分量 $Z$ 的中位数与中位数绝对偏差（MAD），剔除偏离中位数超过 $3.5$ 倍 MAD 的粗大离群点。
+    \item \textbf{RANSAC 前端面平面拟合}：在滤波后的点云上执行随机抽样一致算法（RANSAC，平面距离阈值 $3\text{ mm}$，最大迭代 600 次），寻找支持内点最多且残差最优的目标前端平面方程 $\mathbf{n}_{\text{cam}}^\top \mathbf{p} + d = 0$（验收门槛要求有效内点不少于 100 个且内点比例不低于 $35\%$）。为消除平面法线的双解符号歧义，统一施加朝向约束 $\mathbf{n}_{\text{cam}}^\top \bar{\mathbf{p}}_{\text{cam}} > 0$，强制单位法向量 $\mathbf{n}_{\text{cam}}$ 由相机光心指向盒体内部（即入盒方向）。
+    \item \textbf{中心子区域稳健中点估计}：为防止掩膜边缘轻微不对称导致质心偏移，在二维掩膜质心周围截取占掩膜外接框宽高 $20\%$ 的中心局部区域（点数不足时自适应放宽），将该区域内的平面内点垂直投影至拟合平面后，取各坐标轴的中位数作为最终前端面中心点 $\mathbf{c}_{\text{cam}}$。
+\end{enumerate}
+
+\subsubsection{6-DoF TCP 抓取位姿合成与自动选臂}
+
+利用机器人实时运动学外参 $T_{\text{base}\leftarrow\text{cam}}$，将前端面中心与单位内法线由相机光学系变换至机器人基座系 $\mathrm{base\_link}$，得到 $\mathbf{p}_{\text{front}}$ 与单位入盒法线 $\mathbf{n}_{\text{in}}$。据此构造正交右手 6-DoF 末端（TCP）抓取姿态矩阵 $R_{\text{tcp}} = [\mathbf{x}_{\text{tcp}},\ \mathbf{y}_{\text{tcp}},\ \mathbf{z}_{\text{tcp}}]$：
+\begin{equation}
+    \mathbf{x}_{\text{tcp}} = \frac{\mathbf{n}_{\text{in}}}{\|\mathbf{n}_{\text{in}}\|}, \qquad
+    \mathbf{y}_{\text{tcp}} = \frac{\mathbf{e}_z \times \mathbf{x}_{\text{tcp}}}{\|\mathbf{e}_z \times \mathbf{x}_{\text{tcp}}\|}, \qquad
+    \mathbf{z}_{\text{tcp}} = \mathbf{x}_{\text{tcp}} \times \mathbf{y}_{\text{tcp}}
+\end{equation}
+其中 $\mathbf{e}_z = [0, 0, 1]^\top$ 为基座系竖直向上单位向量。该定义保证夹爪指尖 $+X$ 轴严格沿盒体前端面内法线指向盒内（随盒体俯仰倾角自适应贴合），$+Y$ 轴始终保持水平（消除夹爪末端滚转），$+Z$ 轴位于竖直平面内朝上并与盒体上下表面正交。
+
+在前端面中心基础上，进一步叠加可配置的工程抓取偏置——沿基座系竖直方向抬升偏置 $\Delta z$（典型值 $+20\text{ mm}$）以及沿入盒法线方向推入夹持深度 $\Delta d_n$（典型值 $+80\text{ mm}$），求得最终夹持中心位置：
+\begin{equation}
+    \mathbf{p}_{\text{grasp}} = \mathbf{p}_{\text{front}} + [0,\ 0,\ \Delta z]^\top + \Delta d_n \, \mathbf{x}_{\text{tcp}}
+\end{equation}
+在双臂任务分配上，系统根据目标抓取点在机器人基座系下的横向坐标 $y$ 自动选臂：当 $y \ge 0$（位于机器人左侧区域）时分配左臂执行，当 $y < 0$（位于右侧区域）时分配右臂执行。
+
+\subsubsection{四段无碰撞执行轨迹几何定义}
+
+为确保夹爪在狭窄料道中平滑进出且不与货架隔板及层板发生刮擦，系统围绕同一抓取姿态 $R_{\text{tcp}}$ 自动生成四段直线衔接的笛卡尔空间执行路点（图~\ref{fig:pipeline} 右下角）：
+\begin{enumerate}
+    \item \textbf{预抓点（Pre-Grasp）}：位于抓取点沿盒面外法线后退 $120\text{ mm}$ 的货架外部安全空间（$\mathbf{p}_{\text{pre}} = \mathbf{p}_{\text{grasp}} - 0.12\,\mathbf{x}_{\text{tcp}}$），供机械臂安全对准料道口并张开夹爪；
+    \item \textbf{抓取点（Grasp）}：沿盒面内法线严格直线进槽抵达 $\mathbf{p}_{\text{grasp}}$ 后闭合夹爪完成稳固夹持；
+    \item \textbf{微抬点（Lift-Clear）}：夹持后沿基座系 $+Z$ 方向竖直微抬 $15\text{ mm}$（$\mathbf{p}_{\text{lift}} = \mathbf{p}_{\text{grasp}} + [0, 0, 0.015]^\top$），使盒底脱离货架层板以消除抽出时的滑动摩擦；
+    \item \textbf{退出点（Retreat）}：保持微抬高度沿外法线方向直线抽离 $150\text{ mm}$（$\mathbf{p}_{\text{retreat}} = \mathbf{p}_{\text{lift}} - 0.15\,\mathbf{x}_{\text{tcp}}$），将盒体平稳移出货架料道。
+\end{enumerate}
+
+\section{实验验证与精度分析}
+
+\subsection{实验平台与真值精度评测方法}
+
+全部实验均在双臂轮式机器人实机平台与局域网独立 GPU 推理服务器上完成。验证实验分为两个层次：
+\begin{itemize}
+    \item \textbf{多工位 6-DoF 绝对精度定量评测}：为客观量化 FoundationStereo 重建与 RANSAC 前端面拟合的绝对三维精度，在目标盒体前端面中心平贴一张边长 $50\text{ mm}$ 的 \texttt{tag25h9}（ID 9）高精度 AprilTag 作为外部真值基准。保持机器人底盘、头部与货架完全静止，先将抓取偏置置零运行视觉感知流记录估计的前端面中心与入盒法线，随后利用实时高分辨单目彩色图像通过单标签 PnP 提取 AprilTag 中心坐标与表面法线作为真值参考（各工位 PnP 重投影 RMS 仅 $0.051\text{--}0.399\text{ px}$），在统一基座系 $\mathrm{base\_link}$ 下逐轴对比位置误差（$\Delta x, \Delta y, \Delta z$、三维欧氏距离误差）与法线夹角误差。实验系统覆盖了货架中层与下层的左、中、右共 6 个典型工位。
+    \item \textbf{全自动多工况集成验收与时延统计}：在货架横梁贴附双 AprilTag（\#4 与 \#8）并启用 RF-DETR 全自动检测与双臂偏置合成，采集多组覆盖不同层高、左右臂切换、邻盒紧贴及多盒堆叠场景的端到端输出，检验 2D 重投影叠加、视差重建、3D 轨迹合理性及各模块推理耗时。
+\end{itemize}
+
+\subsection{多工位 6-DoF 前端面中心与法线精度对比}
+
+6 个货架工位的实测定量对比数据如表~\ref{tab:accuracy_6stations} 所示，位置误差与法线夹角误差的直观可视化对比如图~\ref{fig:accuracy_chart} 所示。
+
+\begin{table}[htbp]
+    \centering
+    \caption{6 个货架典型工位前端面中心与表面内法线精度评测结果（相对 AprilTag 真值，基座系 $\mathrm{base\_link}$）}
+    \label{tab:accuracy_6stations}
+    \footnotesize
+    \setlength{\tabcolsep}{3.5pt}
+    \resizebox{\textwidth}{!}{%
+    \begin{tabular}{lcccccccc}
+        \toprule
+        \textbf{测试工位} & \textbf{相机距} & \textbf{$\Delta x$} & \textbf{$\Delta y$} & \textbf{$\Delta z$} & \textbf{三维距离误差} & \textbf{法线夹角} & \textbf{平面残差} & \textbf{内点率} \\
+        & \textbf{(m)} & \textbf{(mm)} & \textbf{(mm)} & \textbf{(mm)} & \textbf{(mm)} & \textbf{($^\circ$)} & \textbf{RMS (mm)} & \textbf{(\%)} \\
+        \midrule
+        工位 1（中层正中） & 0.795 & $-0.525$ & $+1.640$ & $+0.062$ & \textbf{1.723} & 3.684 & 0.30 & 100.0 \\
+        工位 2（中层靠右） & 0.619 & $+10.681$ & $-5.070$ & $-5.543$ & 13.058 & 4.078 & 0.35 & 99.8 \\
+        工位 3（中层偏左） & 0.610 & $-1.209$ & $-1.691$ & $+1.188$ & \textbf{2.394} & 1.811 & 0.28 & 100.0 \\
+        工位 4（下层偏左） & 0.775 & $-3.834$ & $-3.468$ & $+8.436$ & 9.894 & 4.095 & 0.44 & 100.0 \\
+        工位 5（下层正中） & 0.742 & $-1.489$ & $+0.379$ & $+1.900$ & \textbf{2.443} & 2.597 & 0.19 & 100.0 \\
+        工位 6（下层靠右） & 0.795 & $+2.262$ & $+1.197$ & $-0.657$ & \textbf{2.642} & \textbf{0.935} & 0.66 & 98.2 \\
+        \midrule
+        \textbf{全 6 工位均值} & 0.723 & --- & --- & --- & \textbf{5.359} & \textbf{2.867} & \textbf{0.37} & \textbf{99.7} \\
+        \textbf{常规 4 工位均值}$^*$ & 0.736 & --- & --- & --- & \textbf{2.300} & \textbf{2.257} & \textbf{0.36} & \textbf{99.6} \\
+        \bottomrule
+        \multicolumn{9}{l}{\footnotesize $^*$ 注：常规 4 工位指排除极端右侧大斜视角（工位 2）与近夹爪遮挡干扰（工位 4）后的工位 1、3、5、6。}
+    \end{tabular}%
+    }
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{images/chart_accuracy_comparison.png}
+    \caption{6 工位相对 AprilTag 真值的三维位置误差、法线夹角误差与 RANSAC 局部平面拟合残差统计对比}
+    \label{fig:accuracy_chart}
+\end{figure}
+
+结合表~\ref{tab:accuracy_6stations} 与图~\ref{fig:accuracy_chart} 可得出以下核心实验结论：
+\begin{enumerate}
+    \item \textbf{常规无干扰视角下达到毫米级超高定位精度}：在工位 1（中层正中）、工位 3（中层偏左）、工位 5（下层正中）和工位 6（下层靠右）四个无近场遮挡工位上，前端面中心三维定位误差稳定控制在 \textbf{1.72~mm $\sim$ 2.64~mm} 之间，平均误差仅为 \textbf{2.30~mm}（其中工位 1 正中误差低至 $1.723\text{ mm}$，竖直偏差仅 $0.062\text{ mm}$）；全部 6 个工位的中位数误差为 $2.54\text{ mm}$。这充分验证了三目联合标定外参、FoundationStereo 稠密视差与中心子区域中位数拟合链路的高精度一致性。
+    \item \textbf{表面法线定向稳定，局部点云平面性极佳}：全部 6 个工位的入盒法线夹角误差均小于 $4.10^\circ$，平均值为 \textbf{2.87$^\circ$}，最优工位（工位 6）法线误差低至 \textbf{0.935$^\circ$}。同时，RANSAC 平面拟合在所有工位上均保持 $98.2\% \sim 100.0\%$ 的极高内点率与 $0.19\text{--}0.66\text{ mm}$ 的亚毫米级局部平面残差 RMS，表明 FoundationStereo 在深色低纹理盒面上生成的点云表面极为平整。
+    \item \textbf{两处边缘工位（工位 2 与工位 4）误差增大成因深度剖析}：工位 2（$13.058\text{ mm}$）与工位 4（$9.894\text{ mm}$）的误差显著高于其余工位。通过回溯现场 2D 重投影叠加图与 FoundationStereo 视差图（见图~\ref{fig:edge_analysis}），明确了各自的物理误差来源：
+    \begin{itemize}
+        \item \textbf{工位 2（中层靠右大偏角边缘）}：如图~\ref{fig:edge_analysis}(a) 所示，目标盒体位于货架最右侧（横向偏离中心达 $355\text{ mm}$）且相机距离较近（$0.619\text{ m}$），处于鱼眼视场大偏角边缘并紧贴右侧金属隔板；大入射角导致盒体前端面在图像中显著透视压缩，分割掩膜上沿轻微侵入暗色盒顶边缘，同时大偏角下双目视差与深度换算灵敏度升高，最终主要表现为沿进槽深度方向的偏移（$\Delta x=+10.681\text{ mm}$）。
+        \item \textbf{工位 4（下层偏左近夹爪干扰）}：对比图~\ref{fig:edge_analysis}(b) 与图~\ref{fig:edge_analysis}(c) 的视差图可直观发现，下层最左侧盒体在双目相机视野中紧邻处于待机姿态的\textbf{机器人左臂夹爪尖端}（视差图中左下角高亮黄绿色区域与盒面边缘近乎接触）。近场夹爪在立体匹配中引入了显著的深度前景遮挡与边缘视差扩散，加之大俯角下标签本身投影边长缩短（最小仅 $31.8\text{ px}$），导致前端面中心沿竖直方向向上产生 $+8.436\text{ mm}$ 的系统偏差。
+    \end{itemize}
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}[t]{0.35\textwidth}
+        \centering
+        \includegraphics[height=3.15cm]{images/exp_edge_right_overlay.png}
+        \caption{工位 2（中层靠右大斜视角）}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.35\textwidth}
+        \centering
+        \includegraphics[height=3.15cm]{images/exp_low_left_overlay.png}
+        \caption{工位 4（下层偏左 2D 叠加）}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.27\textwidth}
+        \centering
+        \includegraphics[height=3.15cm]{images/exp_low_left_disp.png}
+        \caption{工位 4 视差图（近左夹爪）}
+    \end{subfigure}
+    \caption{边缘与近场干扰工位（工位 2 与工位 4）误差物理成因可视化回溯}
+    \label{fig:edge_analysis}
+\end{figure}
+
+\FloatBarrier
+\needspace{5\baselineskip}
+\subsection{典型工况全流程可视化展示与推理耗时分析}
+
+\subsubsection{基准正面工位与全自动多场景可视化结果}
+
+图~\ref{fig:auto_pipeline_demo} 完整呈现了启用\textbf{双 AprilTag 自动定位 + RF-DETR 检测 + SAM2 分割 + FoundationStereo 立体重建}全自动流水线在货架右侧料道（自动分配右臂、叠加竖直 $+20\text{ mm}$ 与入盒 $+80\text{ mm}$ 抓取偏置）上的中间与最终输出可视化结果。其中：
+\begin{itemize}
+    \item 图~\ref{fig:auto_pipeline_demo}(a) 为由横梁双 AprilTag（\#4 与 \#8）结合 4-DoF 竖直约束自动投影生成的通道前视裁剪图，原本处于右侧斜视角下的料道被精准拉正为规整正视图，清晰呈现目标盒体前端面与隔板边界；
+    \item 图~\ref{fig:auto_pipeline_demo}(b) 为 FoundationStereo 在 $1280\times 960$ 分辨率下输出的稠密视差图，货架三层层板、金属隔板、紧固夹具及各槽位盒体轮廓层次分明，无明显深度空洞；
+    \item 图~\ref{fig:auto_pipeline_demo}(c) 为单目彩色原图 2D 叠加验收图，青色轮廓为 SAM2 精确分割的盒面边界，彩色热力点为投影对齐的掩膜内有效深度点云（内点 1092/1093，内点率 $99.9\%$，平面拟合 RMS 仅 $0.40\text{ mm}$），橙色箭头直观标示了从盒面中心到最终抓取点的三维偏置平移，红绿蓝三轴坐标架准确标示了 6-DoF TCP 姿态；
+    \item 图~\ref{fig:auto_pipeline_demo}(d) 为基座系 $\mathrm{base\_link}$ 下的 3D 几何验收视图，绿色点云构成平整的前端面点集，橙色箭头垂直前端面指向盒内，紫色折线清晰展示了从预抓、抓取、微抬到退出的完整四段空间轨迹。
+\end{itemize}
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}[t]{0.38\textwidth}
+        \centering
+        \includegraphics[height=4.3cm]{images/exp_auto_warp.png}
+        \caption{双 AprilTag 自动通道前视裁剪}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.58\textwidth}
+        \centering
+        \includegraphics[height=4.3cm]{images/exp_auto_disp.png}
+        \caption{FoundationStereo 稠密视差图（$1280\times 960$）}
+    \end{subfigure}
+
+    \vspace{0.55em}
+
+    \begin{subfigure}[t]{0.54\textwidth}
+        \centering
+        \includegraphics[height=4.65cm]{images/exp_auto_overlay.png}
+        \caption{原图 2D 掩膜对齐、偏置与 TCP 姿态叠加}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.43\textwidth}
+        \centering
+        \includegraphics[height=4.65cm]{images/exp_auto_3d.png}
+        \caption{基座系 3D 点云拟合与四段轨迹验证}
+    \end{subfigure}
+    \caption{双 AprilTag 自动定位与 RF-DETR+SAM2+FoundationStereo 全自动流程典型工况可视化}
+    \label{fig:auto_pipeline_demo}
+\end{figure}
+
+为进一步检验系统在不同空间布局、双臂切换与相邻盒体紧贴场景下的泛化表现，图~\ref{fig:multi_scenarios} 展示了另外三组具有代表性的实拍工况：图~\ref{fig:multi_scenarios}(a) 为中层正中基准工位（三维真值误差 $1.72\text{ mm}$，内点率 $100.0\%$）；图~\ref{fig:multi_scenarios}(b) 为中层最左侧双盒零间隙并列工位，系统准确自动切换为左臂，RF-DETR 结合中心正样本点引导 SAM2 精准锁定左侧单一红标盒体，未串扰紧贴其右侧的绿标盒体（平面残差 $0.72\text{ mm}$）；图~\ref{fig:multi_scenarios}(c) 为下层多盒紧邻堆叠工位，系统按九宫格高优策略正确选定目标并生成清晰的偏置抬升抓姿（内点率 $100.0\%$，平面残差仅 $0.29\text{ mm}$）。
+
+\begin{figure}[htbp]
+    \centering
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{images/exp_center_overlay.png}
+        \caption{中层正中基准（误差 $1.72\text{ mm}$）}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{images/exp_auto_left_overlay.png}
+        \caption{全自动左臂双盒并列抗串扰}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[t]{0.32\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{images/exp_low_stack_overlay.png}
+        \caption{下层多盒堆叠选槽与偏置}
+    \end{subfigure}
+    \caption{多工位、左右臂自动切换及密集紧贴场景下的 6-DoF 抓取位姿生成实拍效果}
+    \label{fig:multi_scenarios}
+\end{figure}
+
+\FloatBarrier
+\subsubsection{系统推理耗时统计与瓶颈剖析}
+
+对连续采集的 17 组全自动流程（RF-DETR + SAM2 + FoundationStereo）运行耗时与几何拟合指标进行统计，结果汇总于表~\ref{tab:latency_stats} 与图~\ref{fig:latency_chart}。
+
+\begin{table}[htbp]
+    \centering
+    \caption{全自动感知流程（17 组实测）各阶段单帧平均耗时与几何质量统计}
+    \label{tab:latency_stats}
+    \small
+    \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}Xccc}
+        \toprule
+        \textbf{感知阶段 / 性能指标} & \textbf{实测均值} & \textbf{标准差 / 范围} & \textbf{占串行总耗时比例} \\
+        \midrule
+        RF-DETR 2D 目标检测与槽位映射 & 22.4 ms & $\pm 4.0\text{ ms}$ & 1.3\% \\
+        SAM2 目标盒面精细分割 & 42.0 ms & $\pm 1.8\text{ ms}$ & 2.4\% \\
+        双服务网络传输、编解码与前后处理 & 50.7 ms & 45--58 ms & 2.9\% \\
+        FoundationStereo 视差推理（$1280\times 960$） & 1661.4 ms & $\pm 2.3\text{ ms}$ & 93.5\% \\
+        \midrule
+        \textbf{串行调度单帧远端总耗时} & \textbf{1776.5 ms} & \textbf{1771--1792 ms} & \textbf{100.0\%} \\
+        \textbf{并发调度理论单帧耗时} & \textbf{1684.1 ms} & 由视差分支主导 & 94.8\% \\
+        \midrule
+        全自动工况 RANSAC 前端面内点率 & 99.04\% & 最低 93.37\% & --- \\
+        全自动工况 RANSAC 平面残差 RMS & 0.47 mm & 0.29--0.77 mm & --- \\
+        \bottomrule
+    \end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{images/chart_latency_breakdown.png}
+    \caption{远端双服务各算法阶段单帧平均推理耗时分布及串行/并发调度模式对比}
+    \label{fig:latency_chart}
+\end{figure}
+
+从耗时分布可以清晰看出：二维语义分支极为轻快，RF-DETR 检测（$22.4\text{ ms}$）与 SAM2 分割（$42.0\text{ ms}$）合计仅耗时 $64.4\text{ ms}$，连同图像编解码与通信在内的二维服务总时延不足 $93\text{ ms}$；整个系统的算力与时延瓶颈高度集中于 $1280\times 960$ 全分辨率下的 FoundationStereo 视差推理（平均 $1661.4\text{ ms}$，占比高达 $93.5\%$，且帧间耗时方差极小，标准差仅 $2.3\text{ ms}$）。在全自动非空料道抓取场景下，采用串行调度单次感知约 $1.78\text{ s}$，已满足准静态货架抓取节拍；若开启双服务并发调用，二维分支耗时可被立体分支完全掩盖，单次感知总时延进一步收敛至约 $1.68\text{ s}$。
+
+\clearpage
+\section{阶段工作总结}
+
+本阶段围绕货架盒体高精度 6-DoF 抓取位姿估计任务，完成了从底层多相机联合标定、货架参数化建模与可视化标注工具开发，到端云解耦视觉感知流水线与多工位实机精度验证的全链路闭环工作，取得的主要阶段性成果总结如下：
+
+\begin{enumerate}
+    \item \textbf{构建了高精度的头部三目联合标定与空间基准体系}：完成了单目彩色相机与宽视场鱼眼双目相机的联合内外参标定及极线校正，各相机重投影误差均低于 $0.24\text{ px}$，校正后极线垂直中位偏差仅为 $0.135\text{ px}$，实现了宽视野三维重建与高分辨彩色语义的亚像素级跨相机空间对齐。
+    \item \textbf{研制了可视化货架槽位与 AprilTag 离线标注工具}：实现了基于实测开口与板厚参数的规则网格自动推导、正视图坐标联动测量引导、AprilTag 真实码图四角度直观选贴（含未选旋转方向弹窗拦截等防呆校验）以及写前预览与自动备份机制，大幅降低了现场部署换型的人工计算成本与坐标配置错误率。
+    \item \textbf{打通了 RGB 与立体视觉深度融合的 6-DoF 抓姿估计算法全流程}：采用机器人本体端与独立 GPU 双服务解耦架构，有机整合了基于竖直先验的 4-DoF 货架定位、单应性前视归一化、RF-DETR 检测与九宫格安全选槽、逆透视回原图 SAM2 精细分割、FoundationStereo 稠密视差重建及稳健 RANSAC 前端面几何拟合，稳定输出带偏置的 6-DoF TCP 抓取位姿、自动左右臂分配方案及四段直线无碰撞轨迹。
+    \item \textbf{完成了多工位 AprilTag 真值定量评测与典型工况系统验证}：实机实验表明，常规无遮挡视角下前端面中心三维定位误差仅 $1.72\text{--}2.64\text{ mm}$（均值 $2.30\text{ mm}$），全部 6 个测试工位平均表面法线误差为 $2.87^\circ$，全自动工况下 RANSAC 平面拟合平均内点率达 $99.04\%$、平均残差 $0.47\text{ mm}$，单帧全自动感知总耗时约 $1.78\text{ s}$；同时通过视差与叠加回溯明晰了大偏角边缘及近场夹爪遮挡两类边界工况的误差成因，为系统工程化可靠运行提供了扎实的定量依据。
+\end{enumerate}
+
+\end{document}
