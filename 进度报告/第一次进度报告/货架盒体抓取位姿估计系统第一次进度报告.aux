@@ -14,49 +14,49 @@
 \newlabel{fig:pipeline}{{1}{2}{基于 RGB 与立体视觉融合的货架盒体 6-DoF 抓取位姿估计算法总体流程图}{figure.caption.1}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {2}头部多相机标定与货架坐标系建模}{3}{section.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {2.1}头部三目感知系统联合标定}{3}{subsection.2.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}货架四级层级坐标系建模}{3}{subsection.2.2}\protected@file@percent }
 \@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces 头部三目视觉系统联合标定参数与精度验收指标}}{4}{table.caption.2}\protected@file@percent }
 \newlabel{tab:calib_quality}{{1}{4}{头部三目视觉系统联合标定参数与精度验收指标}{table.caption.2}{}}
 \@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces 鱼眼双目极线校正效果可视化验证（绿色虚线为等高水平参考线，货架横梁与 AprilTag 角点在左右视图间实现亚像素级行对齐）}}{4}{figure.caption.3}\protected@file@percent }
 \newlabel{fig:rectified_stereo}{{2}{4}{鱼眼双目极线校正效果可视化验证（绿色虚线为等高水平参考线，货架横梁与 AprilTag 角点在左右视图间实现亚像素级行对齐）}{figure.caption.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}货架坐标系定义与变换关系}{5}{subsection.2.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {2.3}可视化货架槽位与 AprilTag 标注工具}{5}{subsection.2.3}\protected@file@percent }
-\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces 货架可视化标注工具主界面（叠加 100~mm 网格与横距/层距标尺，联动显示选中通道坐标系与净尺寸测量示意）}}{7}{figure.caption.4}\protected@file@percent }
-\newlabel{fig:shelf_tool_main}{{3}{7}{货架可视化标注工具主界面（叠加 100~mm 网格与横距/层距标尺，联动显示选中通道坐标系与净尺寸测量示意）}{figure.caption.4}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces 货架可视化标注工具核心交互弹窗实拍截图}}{7}{figure.caption.5}\protected@file@percent }
-\newlabel{fig:shelf_tool_modals}{{4}{7}{货架可视化标注工具核心交互弹窗实拍截图}{figure.caption.5}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces 货架标注工具主界面与料道净尺寸测量示意}}{7}{figure.caption.4}\protected@file@percent }
+\newlabel{fig:shelf_tool_main}{{3}{7}{货架标注工具主界面与料道净尺寸测量示意}{figure.caption.4}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces AprilTag 朝向选择与配置保存界面}}{7}{figure.caption.5}\protected@file@percent }
+\newlabel{fig:shelf_tool_modals}{{4}{7}{AprilTag 朝向选择与配置保存界面}{figure.caption.5}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {3}RGB 与立体视觉融合的 6-DoF 抓取位姿估计算法}{8}{section.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}输入流一：单目 RGB 通道归一化、RF-DETR 检测与 SAM2 分割}{8}{subsection.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}输入流一：单目 RGB 料道校正、RF-DETR 检测与 SAM2 分割}{8}{subsection.3.1}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsubsection}{\numberline {3.1.1}基于竖直先验约束的 4-DoF 货架精定位}{8}{subsubsection.3.1.1}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsubsection}{\numberline {3.1.2}通道正视透视变换（单应性映射 $H$）}{8}{subsubsection.3.1.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsubsection}{\numberline {3.1.3}RF-DETR 目标检测与九宫格优先级选槽}{8}{subsubsection.3.1.3}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsubsection}{\numberline {3.1.4}逆透视回原图（$H^{-1}$）与 SAM2 精细分割}{9}{subsubsection.3.1.4}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {3.2}输入流二：鱼眼双目极线校正与 FoundationStereo 几何重建}{9}{subsection.3.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsubsection}{\numberline {3.2.1}鱼眼双目极线校正与 FoundationStereo 稠密视差估计}{9}{subsubsection.3.2.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsubsection}{\numberline {3.2.2}三维重投影与跨相机掩膜点云对齐}{10}{subsubsection.3.2.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}前端面 RANSAC 拟合、6-DoF 位姿构建与四段轨迹定义}{10}{subsection.3.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {3.2.2}三维重投影与跨相机掩膜点云对齐}{9}{subsubsection.3.2.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}前端面 RANSAC 拟合、6-DoF 位姿构建与抓取轨迹规划}{10}{subsection.3.3}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsubsection}{\numberline {3.3.1}离群点抑制与 RANSAC 前端面几何拟合}{10}{subsubsection.3.3.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsubsection}{\numberline {3.3.2}6-DoF TCP 抓取位姿合成与自动选臂}{10}{subsubsection.3.3.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsubsection}{\numberline {3.3.3}四段无碰撞执行轨迹几何定义}{11}{subsubsection.3.3.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {4}实验验证与精度分析}{11}{section.4}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}实验平台与真值精度评测方法}{11}{subsection.4.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}多工位 6-DoF 前端面中心与法线精度对比}{12}{subsection.4.2}\protected@file@percent }
-\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces 6 个货架典型工位前端面中心与表面内法线精度评测结果（相对 AprilTag 真值，基座系 $\mathrm  {base\_link}$）}}{12}{table.caption.6}\protected@file@percent }
-\newlabel{tab:accuracy_6stations}{{2}{12}{6 个货架典型工位前端面中心与表面内法线精度评测结果（相对 AprilTag 真值，基座系 $\mathrm {base\_link}$）}{table.caption.6}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces 6 工位相对 AprilTag 真值的三维位置误差、法线夹角误差与 RANSAC 局部平面拟合残差统计对比}}{13}{figure.caption.7}\protected@file@percent }
-\newlabel{fig:accuracy_chart}{{5}{13}{6 工位相对 AprilTag 真值的三维位置误差、法线夹角误差与 RANSAC 局部平面拟合残差统计对比}{figure.caption.7}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces 边缘与近场干扰工位（工位 2 与工位 4）误差物理成因可视化回溯}}{14}{figure.caption.8}\protected@file@percent }
-\newlabel{fig:edge_analysis}{{6}{14}{边缘与近场干扰工位（工位 2 与工位 4）误差物理成因可视化回溯}{figure.caption.8}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}典型工况全流程可视化展示与推理耗时分析}{14}{subsection.4.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsubsection}{\numberline {4.3.1}基准正面工位与全自动多场景可视化结果}{14}{subsubsection.4.3.1}\protected@file@percent }
-\@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces 双 AprilTag 自动定位与 RF-DETR+SAM2+FoundationStereo 全自动流程典型工况可视化}}{15}{figure.caption.9}\protected@file@percent }
-\newlabel{fig:auto_pipeline_demo}{{7}{15}{双 AprilTag 自动定位与 RF-DETR+SAM2+FoundationStereo 全自动流程典型工况可视化}{figure.caption.9}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces 多工位、左右臂自动切换及密集紧贴场景下的 6-DoF 抓取位姿生成实拍效果}}{15}{figure.caption.10}\protected@file@percent }
-\newlabel{fig:multi_scenarios}{{8}{15}{多工位、左右臂自动切换及密集紧贴场景下的 6-DoF 抓取位姿生成实拍效果}{figure.caption.10}{}}
-\@writefile{toc}{\contentsline {subsubsection}{\numberline {4.3.2}系统推理耗时统计与瓶颈剖析}{16}{subsubsection.4.3.2}\protected@file@percent }
-\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces 全自动感知流程（17 组实测）各阶段单帧平均耗时与几何质量统计}}{16}{table.caption.11}\protected@file@percent }
-\newlabel{tab:latency_stats}{{3}{16}{全自动感知流程（17 组实测）各阶段单帧平均耗时与几何质量统计}{table.caption.11}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces 远端双服务各算法阶段单帧平均推理耗时分布及串行/并发调度模式对比}}{16}{figure.caption.12}\protected@file@percent }
-\newlabel{fig:latency_chart}{{9}{16}{远端双服务各算法阶段单帧平均推理耗时分布及串行/并发调度模式对比}{figure.caption.12}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {5}阶段工作总结}{17}{section.5}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {3.3.2}6-DoF TCP 抓取位姿合成与自动选臂}{11}{subsubsection.3.3.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {3.3.3}抓取执行路点与轨迹规划}{11}{subsubsection.3.3.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4}实验验证与精度分析}{12}{section.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}实验平台与精度评测方法}{12}{subsection.4.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}多工位前端面位置与法线精度对比}{12}{subsection.4.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces 6 个工位的前端面中心位置与内法线误差（相对 AprilTag 参考位姿，基座系 $\mathrm  {base\_link}$）}}{12}{table.caption.6}\protected@file@percent }
+\newlabel{tab:accuracy_6stations}{{2}{12}{6 个工位的前端面中心位置与内法线误差（相对 AprilTag 参考位姿，基座系 $\mathrm {base\_link}$）}{table.caption.6}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {5}{\ignorespaces 各工位的前端面中心位置误差、法线夹角误差与平面拟合残差}}{13}{figure.caption.7}\protected@file@percent }
+\newlabel{fig:accuracy_chart}{{5}{13}{各工位的前端面中心位置误差、法线夹角误差与平面拟合残差}{figure.caption.7}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {6}{\ignorespaces 工位 2 和工位 4 的图像叠加结果与工位 4 的视差图}}{13}{figure.caption.8}\protected@file@percent }
+\newlabel{fig:edge_analysis}{{6}{13}{工位 2 和工位 4 的图像叠加结果与工位 4 的视差图}{figure.caption.8}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}典型工况与推理耗时}{13}{subsection.4.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {4.3.1}典型工况下的抓取位姿估计结果}{13}{subsubsection.4.3.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {7}{\ignorespaces 右侧料道的图像处理与抓取位姿估计结果}}{14}{figure.caption.9}\protected@file@percent }
+\newlabel{fig:auto_pipeline_demo}{{7}{14}{右侧料道的图像处理与抓取位姿估计结果}{figure.caption.9}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {8}{\ignorespaces 不同工位与盒体排列方式下的抓取位姿估计结果}}{14}{figure.caption.10}\protected@file@percent }
+\newlabel{fig:multi_scenarios}{{8}{14}{不同工位与盒体排列方式下的抓取位姿估计结果}{figure.caption.10}{}}
+\@writefile{toc}{\contentsline {subsubsection}{\numberline {4.3.2}推理耗时分析}{15}{subsubsection.4.3.2}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces 全自动感知流程的单帧耗时与平面拟合结果（并发耗时为估算值）}}{15}{table.caption.11}\protected@file@percent }
+\newlabel{tab:latency_stats}{{3}{15}{全自动感知流程的单帧耗时与平面拟合结果（并发耗时为估算值）}{table.caption.11}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {9}{\ignorespaces 远端各阶段的单帧平均耗时与两种调度方式的耗时对比}}{15}{figure.caption.12}\protected@file@percent }
+\newlabel{fig:latency_chart}{{9}{15}{远端各阶段的单帧平均耗时与两种调度方式的耗时对比}{figure.caption.12}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}阶段工作总结}{16}{section.5}\protected@file@percent }
 \ttl@finishall
-\gdef \@abspage@last{19}
+\gdef \@abspage@last{18}

@@ -1,4 +1,4 @@
-This is XeTeX, Version 3.141592653-2.6-0.999997 (TeX Live 2025) (preloaded format=xelatex 2025.10.21)  13 DEC 2026 16:40
+This is XeTeX, Version 3.141592653-2.6-0.999997 (TeX Live 2025) (preloaded format=xelatex 2025.10.21)  13 DEC 2026 17:34
 entering extended mode
  restricted \write18 enabled.
  %&-line parsing enabled.
@@ -1157,7 +1157,9 @@ Package fontspec Info:
 
 
 
-[5]
+[5
+
+]
 File: images/shelf_tool_main.png Graphic file (type bmp)
 <images/shelf_tool_main.png>
 File: images/shelf_tool_tag_modal.png Graphic file (type bmp)
@@ -1170,16 +1172,11 @@ File: images/shelf_tool_save_modal.png Graphic file (type bmp)
 
 [7]
 
-[8]
+[8
+
+]
 
 [9]
-Overfull \hbox (1.1864pt too wide) in paragraph at lines 374--375
-[]\TU/lmr/bx/n/12 RANSAC \TU/STSong(0)/b/n/12 前 端 面 平 面 拟 合\TU/STSong(0)/m/n/12
- ：|  在 滤 波 后 的 点 云 上 执 行 随 机 抽 样 一 致 算 法  |（\TU/lmr/m/n/12 RANSAC\TU/STSong(0)/
-m/n/12 ，|
- []
-
-
 
 [10]
 
@@ -1188,16 +1185,15 @@ File: images/chart_accuracy_comparison.png Graphic file (type bmp)
 <images/chart_accuracy_comparison.png>
 
 
-[12]
+[12
+
+]
 File: images/exp_edge_right_overlay.png Graphic file (type bmp)
 <images/exp_edge_right_overlay.png>
 File: images/exp_low_left_overlay.png Graphic file (type bmp)
 <images/exp_low_left_overlay.png>
 File: images/exp_low_left_disp.png Graphic file (type bmp)
 <images/exp_low_left_disp.png>
-
-
-[13]
 File: images/exp_auto_warp.png Graphic file (type bmp)
 <images/exp_auto_warp.png>
 File: images/exp_auto_disp.png Graphic file (type bmp)
@@ -1214,16 +1210,16 @@ File: images/exp_low_stack_overlay.png Graphic file (type bmp)
 <images/exp_low_stack_overlay.png>
 
 
-[14]
+[13]
 
-[15]
+[14]
 File: images/chart_latency_breakdown.png Graphic file (type bmp)
 <images/chart_latency_breakdown.png>
 
 
-[16]
+[15]
 
-[17
+[16
 
 ] (./货架盒体抓取位姿估计系统第一次进度报告.aux)
  ***********
@@ -1231,15 +1227,15 @@ LaTeX2e <2024-11-01> patch level 2
 L3 programming layer <2022/07/14>
  ***********
 Package rerunfilecheck Info: File `货架盒体抓取位姿估计系统第一次进度报告.out' has not changed.
-(rerunfilecheck)             Checksum: 30DE882DB5FDDBD88590CE954BEEB133;5494.
+(rerunfilecheck)             Checksum: CEF6F702829C3D1C180C3F6D56ADD4B0;5253.
  ) 
 Here is how much of TeX's memory you used:
- 31812 strings out of 473832
- 704069 string characters out of 5729480
- 1081908 words of memory out of 5000000
- 54329 multiletter control sequences out of 15000+600000
+ 31750 strings out of 473832
+ 700193 string characters out of 5729480
+ 1083531 words of memory out of 5000000
+ 54267 multiletter control sequences out of 15000+600000
  570668 words of font info for 126 fonts, out of 8000000 for 9000
  1348 hyphenation exceptions out of 8191
- 93i,15n,114p,1203b,644s stack positions out of 10000i,1000n,20000p,200000b,200000s
+ 93i,15n,114p,1203b,636s stack positions out of 10000i,1000n,20000p,200000b,200000s
 
-Output written on 货架盒体抓取位姿估计系统第一次进度报告.pdf (19 pages).
+Output written on 货架盒体抓取位姿估计系统第一次进度报告.pdf (18 pages).
