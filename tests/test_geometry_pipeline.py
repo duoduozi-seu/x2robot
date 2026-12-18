@@ -7,7 +7,7 @@
 严格断言：
 - 中心 3D 误差 < 1 mm
 - 法线角误差 < 0.5°
-- 4 段路点、偏置叠加与自动选臂精确无误
+- 抓取路点、偏置叠加与自动选臂精确无误
 """
 
 from __future__ import annotations
@@ -25,10 +25,11 @@ from grasp_box_bringup.executor_adapter import (
     ArmExecutorBase,
     DryRunExecutor,
     execute_pick_sequence,
+    pick_sequence,
 )
-from grasp_box_bringup.run_grasp import main as cli_main
+from grasp_box_bringup.run_grasp import load_pipeline_config, main as cli_main
 from grasp_box_geometry.plane_fitting import fit_front_plane
-from grasp_box_geometry.pose_builder import Pose6D, build_grasp_plan
+from grasp_box_geometry.pose_builder import build_grasp_plan
 from grasp_box_geometry.rgbd_align import align_disparity_to_rgb_mask
 from grasp_box_geometry.visualizer import (
     render_2d_overlay,
@@ -141,7 +142,7 @@ def _synthesize_coffee_box_scene(
 
 
 def test_synthetic_3d_geometry_precision_and_pose_builder():
-    """核心精度验收：中心误差 < 1 mm、法线误差 < 0.5°、6DoF 偏置与 4 段路点精确无误。"""
+    """核心精度验收：中心误差 < 1 mm、法线误差 < 0.5°、6DoF 偏置与 抓取路点精确无误。"""
     cal = load_head_camera_calibration(CALIB_PATH)
 
     # 已知真值：距离约 0.86 m，偏右偏上，且盒面带明显倾角（yaw=-14°, pitch=+9°）
@@ -190,16 +191,14 @@ def test_synthetic_3d_geometry_precision_and_pose_builder():
     assert center_err_m < 0.001, f"正面中心误差超标：{center_err_m * 1000:.3f} mm (>= 1.0 mm)"
     assert normal_err_deg < 0.5, f"法线角度误差超标：{normal_err_deg:.3f}° (>= 0.5°)"
 
-    # 3. 经真实风格的 T_base_cam 合成 base_link 6DoF 与 4 段路点（含非零偏置）
+    # 3. 经真实风格的 T_base_cam 合成 base_link 6DoF 与 抓取路点（含非零偏置）
     t_base_cam = transform_to_matrix(
         translation_xyz=[0.1637, 0.0, 1.6513],
         quat_xyzw=[-0.6252, 0.6253, -0.3303, 0.3302],
     )
     z_off = 0.014
     n_push = 0.022
-    pre_ret = 0.12
-    lift_m = 0.015
-    ret_out = 0.15
+    path = dict(pre_retreat=0.12, press_down=0.03, lift_up=0.015, retreat=0.15)
 
     plan = build_grasp_plan(
         center_cam=plane.center_cam,
@@ -207,9 +206,6 @@ def test_synthetic_3d_geometry_precision_and_pose_builder():
         T_base_cam=t_base_cam,
         z_offset_m=z_off,
         normal_push_offset_m=n_push,
-        pre_grasp_retreat_m=pre_ret,
-        lift_clear_m=lift_m,
-        retreat_out_m=ret_out,
         arm_selection="auto",
     )
 
@@ -228,21 +224,17 @@ def test_synthetic_3d_geometry_precision_and_pose_builder():
     assert abs(float(R[2, 1])) < 1e-9  # y_axis 与 [0, 0, 1] 正交
     assert float(R[2, 2]) > 0.0        # z_axis 朝上
 
-    # 校验偏置叠加与 4 段安全路点精确关系
+    # 校验偏置叠加与 抓取路点精确关系
     x_axis = R[:, 0]
     expected_grasp = plan.p_front_base + np.array([0.0, 0.0, z_off]) + n_push * x_axis
     assert np.allclose(plan.grasp_pose.position, expected_grasp, atol=1e-9)
-    assert np.allclose(
-        plan.grasp_pose.position - plan.pre_grasp_pose.position, pre_ret * x_axis, atol=1e-9
-    )
-    assert np.allclose(
-        plan.lift_clear_pose.position - plan.grasp_pose.position, [0.0, 0.0, lift_m], atol=1e-9
-    )
-    assert np.allclose(
-        plan.lift_clear_pose.position - plan.retreat_pose.position, ret_out * x_axis, atol=1e-9
-    )
-    # 4 段路点姿态保持一致
-    for name, wp in plan.waypoints.items():
+    actions = pick_sequence(plan, path)
+    targets = {name: pose for mode, name, pose in actions if mode != "Gripper"}
+    assert np.allclose(targets["insert"].position - targets["pre"].position, path["pre_retreat"] * x_axis)
+    assert np.allclose(targets["press"].position - targets["insert"].position, -path["press_down"] * R[:, 2])
+    assert np.allclose(targets["lift"].position - targets["press"].position, path["lift_up"] * R[:, 2])
+    assert np.allclose(targets["retreat"].position - targets["lift"].position, -path["retreat"] * x_axis)
+    for name, wp in targets.items():
         assert np.allclose(wp.quat_xyzw, plan.grasp_pose.quat_xyzw, atol=1e-9), name
 
     # 校验自动选臂规则：y >= 0 -> left, y < 0 -> right
@@ -261,7 +253,7 @@ def test_synthetic_3d_geometry_precision_and_pose_builder():
     assert plan_forced_right.arm == "right"
 
 
-def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path):
+def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path, pipeline_config_path):
     """验证 2D 叠加图、3D 无头落盘、执行器真机确认门禁与 run_grasp.py --offline-dir 全链路回归。"""
     cal = load_head_camera_calibration(CALIB_PATH)
     center_gt_cam = np.array([-0.06, -0.02, 0.82], dtype=np.float64)
@@ -277,13 +269,14 @@ def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path):
     aligned = align_disparity_to_rgb_mask(disp_f16, mask_rgb, cal)
     plane = fit_front_plane(aligned.points_cam, aligned.pixels_uv, mask_rgb)
     plan = build_grasp_plan(plane.center_cam, plane.normal_cam, t_base_cam)
+    actions = pick_sequence(plan, load_pipeline_config(pipeline_config_path)["grasp"]["path"])
 
     overlay = render_2d_overlay(
         orig_rgb, mask_rgb, plane, plan, t_base_cam, cal, request_id="ut_vis"
     )
     assert overlay.shape == orig_rgb.shape
     snap_3d = tmp_path / "scene_3d.png"
-    show_3d_scene(plane, plan, t_base_cam, show=False, save_path=snap_3d, request_id="ut_vis")
+    show_3d_scene(plane, plan, t_base_cam, actions=actions, show=False, save_path=snap_3d, request_id="ut_vis")
     assert snap_3d.exists() and snap_3d.stat().st_size > 1000
 
     dump_dir = save_debug_bundle(
@@ -295,6 +288,7 @@ def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path):
         overlay_2d=overlay,
         plane_fit=plane,
         grasp_plan=plan,
+        actions=actions,
         T_base_cam=t_base_cam,
     )
     for fname in (
@@ -308,34 +302,31 @@ def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path):
     ):
         assert (dump_dir / fname).exists(), f"缺少落盘文件 {fname}"
 
-    # 2. 验证执行器抽象基类：DryRunExecutor 完整跑通 4 段 + 模拟真机执行器按 q 取消不发任何指令
+    # 2. 验证执行器抽象基类：DryRunExecutor 完整跑通抓取路径 + 模拟真机执行器按 q 取消不发任何指令
     dry = DryRunExecutor()
-    assert execute_pick_sequence(dry, plan, confirm_before_move=True) is True
-    stages = [a.get("stage") for a in dry.executed_actions if a["action"] == "move_tcp"]
-    assert stages == ["pre_grasp", "grasp", "lift_clear", "retreat"]
+    assert execute_pick_sequence(dry, plan, actions, confirm_before_move=True) is True
+    assert [name for mode, name, _ in dry.actions if mode != "Gripper"] == [
+        "pre", "insert", "press", "lift", "retreat",
+    ]
 
     class _MockRealExecutor(ArmExecutorBase):
-        def __init__(self):
-            self.moved = False
+        moved = False
 
-        def prepare(self, arm: str) -> None:
+        def plan(self, arm, actions):
+            return actions
+
+        def execute(self, result):
             self.moved = True
 
-        def set_gripper(self, arm: str, position_rad: float) -> None:
-            self.moved = True
-
-        def move_tcp(self, arm: str, pose: Pose6D, stage_name: str = "") -> None:
-            self.moved = True
-
-        def shutdown(self) -> None:
+        def shutdown(self):
             pass
 
     real_abort = _MockRealExecutor()
-    assert execute_pick_sequence(real_abort, plan, confirm_before_move=True, input_fn=lambda _: "q") is False
+    assert execute_pick_sequence(real_abort, plan, actions, confirm_before_move=True, input_fn=lambda _: "q") is False
     assert real_abort.moved is False
 
     real_go = _MockRealExecutor()
-    assert execute_pick_sequence(real_go, plan, confirm_before_move=True, input_fn=lambda _: "") is True
+    assert execute_pick_sequence(real_go, plan, actions, confirm_before_move=True, input_fn=lambda _: "") is True
     assert real_go.moved is True
 
     # 3. 验证 run_grasp.py CLI --offline-dir 全链路回归（直接复用刚刚落盘的 dump_dir！）
@@ -360,9 +351,6 @@ def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path):
     assert replay_summary.exists()
     summary_json = json.loads(replay_summary.read_text(encoding="utf-8"))
     assert summary_json["plane_fit"]["quality_ok"] is True
-    assert set(summary_json["grasp_plan"]["waypoints"].keys()) == {
-        "pre_grasp",
-        "grasp",
-        "lift_clear",
-        "retreat",
-    }
+    assert list(summary_json["grasp_plan"]["waypoints"]) == [
+        "pre", "insert", "press", "lift", "retreat",
+    ]

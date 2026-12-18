@@ -3,13 +3,17 @@
 from .executor_adapter import (
     ArmExecutorBase,
     DryRunExecutor,
-    SdkPickExecutor,
+    MoveItPickExecutor,
     execute_pick_sequence,
+    offset,
+    pick_sequence,
 )
 
 __all__ = [
     "ArmExecutorBase",
     "DryRunExecutor",
-    "SdkPickExecutor",
+    "MoveItPickExecutor",
     "execute_pick_sequence",
+    "offset",
+    "pick_sequence",
 ]

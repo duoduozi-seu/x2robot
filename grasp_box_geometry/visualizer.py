@@ -13,7 +13,7 @@ import numpy as np
 from grasp_box_vision.camera_capture import HeadCameraCalibration
 
 from .plane_fitting import PlaneFitResult
-from .pose_builder import GraspPlan
+from .pose_builder import GraspPlan, Pose6D
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +208,7 @@ def _populate_matplotlib_3d_axes(
     plane_fit: PlaneFitResult,
     grasp_plan: GraspPlan,
     T_base_cam: np.ndarray,
+    waypoints: Sequence[tuple[str, Pose6D]],
     request_id: str = "",
 ) -> None:
     r_bc = T_base_cam[:3, :3]
@@ -259,15 +260,18 @@ def _populate_matplotlib_3d_axes(
         length=0.08, color="#ff7f0e", linewidth=2.0, arrow_length_ratio=0.25, label="Normal (+into box)",
     )
 
-    # 4 段安全路点连线
-    wp_order = ("pre_grasp", "grasp", "lift_clear", "retreat")
-    wp_pts = np.array([grasp_plan.waypoints[k].position for k in wp_order], dtype=np.float64)
-    ax.plot(
-        wp_pts[:, 0], wp_pts[:, 1], wp_pts[:, 2],
-        "-o", color="#9467bd", linewidth=2.0, markersize=6, label="4-stage waypoints",
-    )
-    for k, pt in zip(wp_order, wp_pts):
-        ax.text(pt[0], pt[1], pt[2] + 0.008, k, fontsize=8, color="#333333")
+    # 只画目标点示意，重合点（例如伸入和抬回）共用一个标签。
+    wp_pts = np.array([pose.position for _, pose in waypoints]).reshape(-1, 3)
+    if waypoints:
+        ax.plot(
+            *wp_pts.T, "-o", color="#9467bd", linewidth=2.0, markersize=6,
+            label=f"TCP targets ({len(waypoints)})",
+        )
+        labels = {}
+        for index, ((name, _), pt) in enumerate(zip(waypoints, wp_pts), 1):
+            labels.setdefault(tuple(pt.round(6)), []).append(f"{index} {name}")
+        for (x, y, z), names in labels.items():
+            ax.text(x, y, z + 0.008, " / ".join(names), fontsize=8, color="#333333")
 
     # grasp_pose 三色 TCP 坐标轴
     gp = grasp_plan.grasp_pose.position
@@ -304,6 +308,7 @@ def _show_3d_open3d(
     plane_fit: PlaneFitResult,
     grasp_plan: GraspPlan,
     T_base_cam: np.ndarray,
+    waypoints: Sequence[tuple[str, Pose6D]],
 ) -> bool:
     """尝试使用 Open3D 展示交互式 3D 点云与抓姿；未安装时返回 False 回退 Matplotlib。"""
     try:
@@ -332,14 +337,19 @@ def _show_3d_open3d(
     tcp_frame.transform(grasp_plan.grasp_pose.to_matrix())
     geoms.append(tcp_frame)
 
-    # 4 段路点折线
-    wp_pts = [grasp_plan.waypoints[k].position for k in ("pre_grasp", "grasp", "lift_clear", "retreat")]
-    line_set = o3d.geometry.LineSet(
-        points=o3d.utility.Vector3dVector(wp_pts),
-        lines=o3d.utility.Vector2iVector([[0, 1], [1, 2], [2, 3]]),
-    )
-    line_set.paint_uniform_color([0.55, 0.25, 0.85])
-    geoms.append(line_set)
+    wp_pts = [pose.position for _, pose in waypoints]
+    if wp_pts:
+        targets = o3d.geometry.PointCloud()
+        targets.points = o3d.utility.Vector3dVector(wp_pts)
+        targets.paint_uniform_color([0.55, 0.25, 0.85])
+        geoms.append(targets)
+    if len(wp_pts) > 1:
+        line_set = o3d.geometry.LineSet(
+            points=o3d.utility.Vector3dVector(wp_pts),
+            lines=o3d.utility.Vector2iVector([[i - 1, i] for i in range(1, len(wp_pts))]),
+        )
+        line_set.paint_uniform_color([0.55, 0.25, 0.85])
+        geoms.append(line_set)
 
     o3d.visualization.draw_geometries(geoms, window_name="Grasp 3D Scene (base_link)")
     return True
@@ -350,13 +360,15 @@ def show_3d_scene(
     grasp_plan: GraspPlan,
     T_base_cam: np.ndarray,
     *,
+    actions: Sequence[tuple[str, str, Pose6D | float]] = (),
     viewer_backend: str = "matplotlib",
     show: bool = True,
     save_path: Optional[str | Path] = None,
     request_id: str = "",
 ) -> None:
-    """渲染并可选弹窗展示 base_link 下 3D 正面点云、拟合平面、法线与 4 段路点。"""
+    """展示 base_link 下的点云、拟合平面、法线和动作列表中的 TCP 目标。"""
     backend = str(viewer_backend).lower().strip()
+    waypoints = [(name, goal) for _, name, goal in actions if isinstance(goal, Pose6D)]
 
     # 若要求落盘静态 3D 截图，使用无头 FigureCanvasAgg 安全渲染保存（不依赖 $DISPLAY）
     if save_path is not None:
@@ -366,7 +378,7 @@ def show_3d_scene(
         fig = Figure(figsize=(8.5, 7.0), dpi=130)
         FigureCanvasAgg(fig)
         ax = fig.add_subplot(111, projection="3d")
-        _populate_matplotlib_3d_axes(ax, plane_fit, grasp_plan, T_base_cam, request_id=request_id)
+        _populate_matplotlib_3d_axes(ax, plane_fit, grasp_plan, T_base_cam, waypoints, request_id=request_id)
         out = Path(save_path)
         out.parent.mkdir(parents=True, exist_ok=True)
         fig.tight_layout()
@@ -376,14 +388,14 @@ def show_3d_scene(
         return
 
     if backend == "open3d":
-        if _show_3d_open3d(plane_fit, grasp_plan, T_base_cam):
+        if _show_3d_open3d(plane_fit, grasp_plan, T_base_cam, waypoints):
             return
 
     import matplotlib.pyplot as plt
 
     fig = plt.figure(figsize=(9.0, 7.2))
     ax = fig.add_subplot(111, projection="3d")
-    _populate_matplotlib_3d_axes(ax, plane_fit, grasp_plan, T_base_cam, request_id=request_id)
+    _populate_matplotlib_3d_axes(ax, plane_fit, grasp_plan, T_base_cam, waypoints, request_id=request_id)
     fig.tight_layout()
     plt.show()
 
@@ -401,6 +413,7 @@ def save_debug_bundle(
     overlay_2d: Optional[np.ndarray] = None,
     plane_fit: Optional[PlaneFitResult] = None,
     grasp_plan: Optional[GraspPlan] = None,
+    actions: Sequence[tuple[str, str, Pose6D | float]] = (),
     T_base_cam: Optional[np.ndarray] = None,
     homography_H: Optional[np.ndarray] = None,
     extra_meta: Optional[Dict[str, Any]] = None,
@@ -431,6 +444,7 @@ def save_debug_bundle(
             plane_fit,
             grasp_plan,
             T_base_cam,
+            actions=actions,
             show=False,
             save_path=out_dir / "scene_3d.png",
             request_id=request_id,
@@ -461,6 +475,13 @@ def save_debug_bundle(
         }
     if grasp_plan is not None:
         summary["grasp_plan"] = grasp_plan.to_dict()
+        summary["grasp_plan"]["waypoints"] = {
+            name: goal.to_dict() for _, name, goal in actions if isinstance(goal, Pose6D)
+        }
+        summary["grasp_plan"]["actions"] = [
+            {"mode": mode, "name": name, "target": goal.to_dict() if isinstance(goal, Pose6D) else goal}
+            for mode, name, goal in actions
+        ]
     if extra_meta:
         summary["meta"] = extra_meta
 

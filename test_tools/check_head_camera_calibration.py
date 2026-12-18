@@ -3,6 +3,8 @@
 
 import argparse
 import math
+from pathlib import Path
+import sys
 from time import monotonic
 
 import cv2
@@ -16,8 +18,13 @@ from rclpy.wait_for_message import wait_for_message
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformListener
 
-from grasp_box_executor.arm_controller import EndEffectorController
-from grasp_box_executor.tcp_kinematics import Pose3D
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT_ROOT))
+sys.path.append(str(PROJECT_ROOT.parent / "seu_moveit_bringup"))
+
+from seu_moveit_bringup import ArmControl
+from grasp_box_bringup.executor_adapter import tcp_target
+from grasp_box_geometry.pose_builder import Pose6D
 
 
 CAMERA_COLOR = "/camera_head_front/color"
@@ -106,7 +113,7 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
         raise RuntimeError(f"已解算 {tag_family} ID {tag_id} 的位姿，图像时刻的 TF 查询失败：{tf_error}")
 
     p, q = tf.translation, tf.rotation
-    base_from_camera = Pose3D(p.x, p.y, p.z, q.x, q.y, q.z, q.w).to_matrix()
+    base_from_camera = Pose6D(p.x, p.y, p.z, q.x, q.y, q.z, q.w).to_matrix()
     # 指尖停在 Tag 外侧 5 cm，TCP +X 指向 Tag 中心，TCP +Z 沿 Tag +Y。
     tag_from_tcp = np.array([
         [0, -1, 0, 0],
@@ -114,7 +121,7 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
         [-1, 0, 0, 0.05],
         [0, 0, 0, 1],
     ])
-    target = Pose3D.from_matrix(base_from_camera @ camera_from_tag @ tag_from_tcp)
+    target = Pose6D.from_matrix(base_from_camera @ camera_from_tag @ tag_from_tcp)
     return tag_id, target
 
 
@@ -123,6 +130,8 @@ def main():
     parser.add_argument("--tag-size-m", type=float, required=True, help="Tag 黑框外边长（米）")
     parser.add_argument("--tag-family", choices=TAG_DICTIONARIES, default=DEFAULT_TAG_FAMILY,
                         help="标签字典，默认 %(default)s")
+    parser.add_argument("--execute", action="store_true", help="执行已规划的 TCP 轨迹，默认仅规划")
+    parser.add_argument("--sdk-server", default="localhost:50051")
     args = parser.parse_args()
     if not math.isfinite(args.tag_size_m) or args.tag_size_m <= 0:
         parser.error("--tag-size-m 必须为正数")
@@ -141,19 +150,11 @@ def main():
             f" quat=({target.qx:.4f}, {target.qy:.4f}, {target.qz:.4f}, {target.qw:.4f})",
             flush=True,
         )
-        controller = EndEffectorController(backend="moveit_joint_stream")
-        try:
-            controller.set_speed(linear_speed_mps=0.10, angular_speed_rps=0.3, moveit_vel_scale=0.08)
-            controller.config.moveit_joint_stream.min_fraction = 1.0
-            ok, message = controller.prepare()
-            if not ok:
-                raise RuntimeError(message)
-            result = controller.move_tcp_pose("left", target)
-            if not result.success:
-                raise RuntimeError(result.message)
-            print(result.message)
-        finally:
-            controller.shutdown()
+        with ArmControl(sdk_server=args.sdk_server) as controller:
+            plan = controller.plan_l("left", tcp_target(target), velocity=0.08)
+            print(f"TCP 直线规划成功，{len(plan.joint_trajectory.points)} 个轨迹点")
+            if args.execute:
+                controller.execute(plan).wait()
     finally:
         rclpy.try_shutdown()
 

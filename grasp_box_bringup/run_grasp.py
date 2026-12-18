@@ -10,8 +10,10 @@
    python3 -m grasp_box_bringup.run_grasp --offline-dir debug_dumps/<request_id> --dry-run --no-gui-vis
 4. 单服务调试（健康检查 / 单独调 :8000 / 单独调 :8001 / debug yolo / debug sam2）：
    python3 -m grasp_box_bringup.run_grasp --debug-service health
-5. 真机抓取：
-   python3 -m grasp_box_bringup.run_grasp --executor sdk
+5. MoveIt 仅规划：
+   python3 -m grasp_box_bringup.run_grasp --plan-only
+6. 真机抓取：
+   python3 -m grasp_box_bringup.run_grasp --executor moveit
 """
 
 from __future__ import annotations
@@ -30,12 +32,17 @@ import yaml
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+# 直接从工作区源码运行时，也能找到同级公共包。已安装的包优先。
+CONTROL_ROOT = PROJECT_ROOT.parent / "seu_moveit_bringup"
+if (CONTROL_ROOT / "seu_moveit_bringup" / "__init__.py").is_file():
+    sys.path.append(str(CONTROL_ROOT))
 
 from grasp_box_bringup.executor_adapter import (
     ArmExecutorBase,
     DryRunExecutor,
-    SdkPickExecutor,
+    MoveItPickExecutor,
     execute_pick_sequence,
+    pick_sequence,
 )
 from grasp_box_geometry.plane_fitting import PlaneFitResult, fit_front_plane
 from grasp_box_geometry.pose_builder import GraspPlan, build_grasp_plan
@@ -366,25 +373,29 @@ def _select_executor(cfg: Dict[str, Any], args: argparse.Namespace,
                      executor: Optional[ArmExecutorBase]) -> ArmExecutorBase:
     settings = cfg.get("executor", {})
     backend = getattr(args, "executor", None)
+    if args.plan_only:
+        if args.dry_run or backend == "dry-run":
+            raise ValueError("--plan-only 和 dry-run 不能同时使用")
+        backend = "moveit"
     if args.dry_run or backend == "dry-run":
         return executor if executor is not None and executor.is_dry_run else DryRunExecutor()
     if executor is None:
         backend = backend or settings.get("backend", "dry-run")
         if backend == "dry-run":
             return DryRunExecutor()
-        if backend != "sdk":
-            raise ValueError(f"未知 executor.backend={backend!r}，可选 dry-run 或 sdk")
+        if backend != "moveit":
+            raise ValueError(f"未知 executor.backend={backend!r}，可选 dry-run 或 moveit")
         camera = cfg["camera"]
         if camera.get("base_frame", "base_link") != "base_link":
-            raise ValueError("SDK 指尖目标要求 camera.base_frame 为 base_link")
-        executor = SdkPickExecutor(
+            raise ValueError("MoveIt TCP 目标要求 camera.base_frame 为 base_link")
+        executor = MoveItPickExecutor(
             server=camera.get("sdk_server", "localhost:50051"),
             extra_site_packages=camera.get("sdk_extra_site_packages"),
             position_tolerance_m=float(settings.get("position_tolerance_m", 0.01)),
             orientation_tolerance_deg=float(settings.get("orientation_tolerance_deg", 5.0)),
         )
-    if args.offline_dir and not executor.is_dry_run:
-        raise ValueError("--offline-dir 使用历史图像，仅支持干跑；请加 --dry-run")
+    if args.offline_dir and not (executor.is_dry_run or args.plan_only):
+        raise ValueError("--offline-dir 使用历史图像，只允许 --dry-run 或 --plan-only")
     return executor
 
 
@@ -563,21 +574,22 @@ def run_pipeline(
         ransac_seed=int(geom_cfg.get("ransac_seed", 42)),
     )
 
-    # base_link 6DoF 抓姿与 4 段安全路点
+    # 只生成一次动作列表，预览、调试记录和执行共用同一组目标。
     grasp_plan: GraspPlan = build_grasp_plan(
         center_cam=plane_fit.center_cam,
         normal_cam=plane_fit.normal_cam,
         T_base_cam=t_base_cam,
         z_offset_m=float(grasp_cfg.get("z_offset_m", 0.0)),
         normal_push_offset_m=float(grasp_cfg.get("normal_push_offset_m", 0.0)),
-        pre_grasp_retreat_m=float(grasp_cfg.get("pre_grasp_retreat_m", 0.12)),
-        lift_clear_m=float(grasp_cfg.get("lift_clear_m", 0.015)),
-        retreat_out_m=float(grasp_cfg.get("retreat_out_m", 0.15)),
         gripper_open_rad=float(grasp_cfg.get("gripper_open_rad", 1.20)),
         gripper_close_rad=float(grasp_cfg.get("gripper_close_rad", 0.35)),
         arm_selection=str(grasp_cfg.get("arm_selection", "auto")),
         auto_lift_enabled=bool(grasp_cfg.get("auto_lift_enabled", False)),
     )
+    path = grasp_cfg.get("path")
+    if not isinstance(path, dict):
+        raise ValueError("抓取配置需要 grasp.path 距离参数，请参考 config/grasp_pipeline.yaml")
+    actions = pick_sequence(grasp_plan, path)
 
     # 2D 重投影叠加图 + 调试落盘 + 可选交互弹窗
     overlay_2d = render_2d_overlay(
@@ -608,6 +620,7 @@ def run_pipeline(
             overlay_2d=overlay_2d,
             plane_fit=plane_fit,
             grasp_plan=grasp_plan,
+            actions=actions,
             T_base_cam=t_base_cam,
             homography_H=homography_H,
             extra_meta=remote_meta,
@@ -623,6 +636,7 @@ def run_pipeline(
                 plane_fit,
                 grasp_plan,
                 t_base_cam,
+                actions=actions,
                 viewer_backend=str(vis_cfg.get("viewer_backend", "matplotlib")),
                 show=True,
                 save_path=None,
@@ -630,27 +644,34 @@ def run_pipeline(
             )
 
     backend = "dry-run" if executor.is_dry_run else (
-        "sdk" if isinstance(executor, SdkPickExecutor) else type(executor).__name__
+        "moveit" if isinstance(executor, MoveItPickExecutor) else type(executor).__name__
     )
     print(f"[run_grasp] request_id={request_id} executor={backend} arm={grasp_plan.arm}", flush=True)
-    executed = execute_pick_sequence(
+    ok = execute_pick_sequence(
         executor,
         grasp_plan,
+        actions,
+        plan_only=args.plan_only,
         confirm_before_move=bool(grasp_cfg.get("confirm_before_move", True))
         and not bool(args.no_confirm),
     )
-    if executed:
-        print(f"[run_grasp] request_id={request_id} executor={backend} 四段动作已完成")
+    if ok:
+        status = "干跑完成" if executor.is_dry_run else (
+            "全部规划通过，未执行" if args.plan_only else "抓取动作已完成"
+        )
+        print(f"[run_grasp] request_id={request_id} executor={backend} {status}")
 
     return {
-        "ok": executed,
+        "ok": ok,
         "has_target": True,
-        "executed": executed,
+        "planned": not executor.is_dry_run,
+        "executed": ok and not (executor.is_dry_run or args.plan_only),
         "executor": backend,
         "request_id": request_id,
         "debug_dir": str(dump_dir) if dump_dir is not None else None,
         "plane_fit": plane_fit,
         "grasp_plan": grasp_plan,
+        "actions": actions,
     }
 
 
@@ -671,8 +692,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--executor",
-        choices=("dry-run", "sdk"),
+        choices=("dry-run", "moveit"),
         help="选择执行后端（覆盖 executor.backend，随仓库配置默认 dry-run）",
+    )
+    parser.add_argument(
+        "--plan-only", action="store_true",
+        help="用 MoveIt 预规划所有 TCP 路径，禁止执行机械臂和夹爪动作",
     )
     parser.add_argument(
         "--dry-run",
@@ -773,7 +798,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     try:
         cfg = load_pipeline_config(args.config)
         result = run_pipeline(cfg, args=args)
-        if result.get("executed") is False:
+        if not result["ok"]:
             return 130
         return 0
     except UserCancelledError as exc:

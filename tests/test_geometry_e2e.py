@@ -7,7 +7,7 @@
   1. 3D 中心位置误差 < 1 mm
   2. 法线角误差 < 0.5°
   3. 6DoF TCP 姿态右手正交（+X 入盒、+Z 朝上）
-  4. z_offset_m / normal_push_offset_m 与 4 段路点、自动左右选臂精确无误
+  4. z_offset_m / normal_push_offset_m 与 抓取路点、自动左右选臂精确无误
 - 同时验证 2D 重投影叠加图、3D 无头渲染落盘、DryRunExecutor/确认门控、以及 run_grasp --offline-dir 回归。
 """
 
@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -29,11 +28,13 @@ from grasp_box_bringup.executor_adapter import (
     ArmExecutorBase,
     DryRunExecutor,
     execute_pick_sequence,
+    offset,
+    pick_sequence,
 )
 from grasp_box_bringup import run_grasp
 from grasp_box_bringup.run_grasp import build_arg_parser, run_pipeline
 from grasp_box_geometry.plane_fitting import fit_front_plane
-from grasp_box_geometry.pose_builder import Pose6D, build_grasp_plan
+from grasp_box_geometry.pose_builder import build_grasp_plan
 from grasp_box_geometry.rgbd_align import align_disparity_to_rgb_mask
 from grasp_box_geometry.visualizer import (
     render_2d_overlay,
@@ -249,12 +250,10 @@ def test_synthetic_3d_geometry_end_to_end_accuracy(calibration_path, tmp_path):
     # 法线指向盒内（远离相机）
     assert float(np.dot(fit.normal_cam, fit.center_cam)) > 0.0
 
-    # 3. pose_builder（叠加非零偏置，精确验证 offset 与 4 段路点）
+    # 3. pose_builder（叠加非零偏置，精确验证 offset 与 抓取路点）
     z_off = 0.012
     n_push = 0.018
-    pre_ret = 0.12
-    lift_m = 0.015
-    ret_out = 0.15
+    path = dict(pre_retreat=0.12, press_down=0.03, lift_up=0.015, retreat=0.15)
 
     plan = build_grasp_plan(
         center_cam=fit.center_cam,
@@ -262,9 +261,6 @@ def test_synthetic_3d_geometry_end_to_end_accuracy(calibration_path, tmp_path):
         T_base_cam=T_base_cam,
         z_offset_m=z_off,
         normal_push_offset_m=n_push,
-        pre_grasp_retreat_m=pre_ret,
-        lift_clear_m=lift_m,
-        retreat_out_m=ret_out,
         arm_selection="auto",
     )
 
@@ -284,21 +280,19 @@ def test_synthetic_3d_geometry_end_to_end_accuracy(calibration_path, tmp_path):
     assert abs(R[2, 1]) < 1e-9  # y_axis 严格水平
     assert R[2, 2] > 0.9        # z_axis 朝上
 
-    # 校验偏置叠加与 4 段路点解析关系
+    # 校验偏置叠加与 抓取路点解析关系
     x_axis = plan.n_in_base
     expected_grasp = plan.p_front_base + np.array([0.0, 0.0, z_off]) + n_push * x_axis
     assert np.allclose(plan.grasp_pose.position, expected_grasp, atol=1e-9)
-    assert np.allclose(plan.pre_grasp_pose.position, expected_grasp - pre_ret * x_axis, atol=1e-9)
-    assert np.allclose(
-        plan.lift_clear_pose.position,
-        expected_grasp + np.array([0.0, 0.0, lift_m]),
-        atol=1e-9,
-    )
-    assert np.allclose(
-        plan.retreat_pose.position,
-        plan.lift_clear_pose.position - ret_out * x_axis,
-        atol=1e-9,
-    )
+    actions = pick_sequence(plan, path)
+    targets = {name: pose.position for mode, name, pose in actions if mode != "Gripper"}
+    expected_press = expected_grasp - path["press_down"] * R[:, 2]
+    expected_lift = expected_press + path["lift_up"] * R[:, 2]
+    assert np.allclose(targets["pre"], expected_grasp - path["pre_retreat"] * x_axis)
+    assert np.allclose(targets["insert"], expected_grasp)
+    assert np.allclose(targets["press"], expected_press)
+    assert np.allclose(targets["lift"], expected_lift)
+    assert np.allclose(targets["retreat"], expected_lift - path["retreat"] * x_axis)
     assert plan.arm == "left"
 
     # 测试右臂自动选择（y < 0 → right）与强制指定覆盖
@@ -333,6 +327,7 @@ def test_synthetic_3d_geometry_end_to_end_accuracy(calibration_path, tmp_path):
         overlay_2d=overlay,
         plane_fit=fit,
         grasp_plan=plan,
+        actions=actions,
         T_base_cam=T_base_cam,
         save_3d_snapshot=True,
     )
@@ -343,7 +338,7 @@ def test_synthetic_3d_geometry_end_to_end_accuracy(calibration_path, tmp_path):
 
     # 单独验证无头 show_3d_scene 导出图片
     extra_3d = tmp_path / "extra_3d.png"
-    show_3d_scene(fit, plan, T_base_cam, show=False, save_path=extra_3d, request_id="ut_geom_001")
+    show_3d_scene(fit, plan, T_base_cam, actions=actions, show=False, save_path=extra_3d, request_id="ut_geom_001")
     assert extra_3d.exists()
 
 
@@ -355,21 +350,44 @@ class _FakeHardwareExecutor(ArmExecutorBase):
     def __init__(self):
         self.events = []
 
-    def prepare(self, arm: str) -> None:
-        self.events.append(("prepare", arm))
+    def plan(self, arm, actions):
+        self.events.append(("plan", arm))
+        return actions
 
-    def set_gripper(self, arm: str, position_rad: float) -> None:
-        self.events.append(("gripper", arm, round(position_rad, 3)))
-
-    def move_tcp(self, arm: str, pose: Pose6D, stage_name: str = "") -> None:
-        self.events.append(("move", arm, stage_name))
+    def execute(self, result):
+        self.events.append(("execute", result))
 
     def shutdown(self) -> None:
         self.events.append(("shutdown",))
 
 
-def test_executor_adapter_and_offline_cli_regression(calibration_path, pipeline_config_path, tmp_path):
-    """验证 DryRunExecutor、真机确认取消/放行门控，以及 run_grasp --offline-dir 全链路回归。"""
+def test_tcp_and_base_offsets_on_tilted_box():
+    path = dict(pre_retreat=0.12, press_down=0.03, lift_up=0.03, retreat=0.05)
+    plan = build_grasp_plan(
+        np.array([0.6, 0.1, 1.0]), np.array([0.8, 0.0, -0.6]), np.eye(4),
+        z_offset_m=0.05, normal_push_offset_m=0.08,
+    )
+    actions = pick_sequence(plan, path)
+    pre, insert, press, lift, retreat = [goal for mode, _, goal in actions if mode != "Gripper"]
+    # 用独立给定的倾斜坐标轴区分基座高度偏置和 TCP 局部平移。
+    x = np.array([0.8, 0.0, -0.6])
+    z = np.array([0.6, 0.0, 0.8])
+    assert insert.position == pytest.approx(plan.p_front_base + [0, 0, 0.05] + 0.08 * x)
+    assert pre.position == pytest.approx(insert.position - 0.12 * x)
+    assert press.position == pytest.approx(insert.position - 0.03 * z)
+    assert lift.position == pytest.approx(insert.position)
+    assert retreat.position == pytest.approx(lift.position - 0.05 * x)
+    base = offset(insert, z=-0.03, frame="base_link")
+    assert base.position == pytest.approx(insert.position - [0, 0, 0.03])
+    assert base.quat_xyzw == pytest.approx(insert.quat_xyzw)
+    with pytest.raises(ValueError, match="坐标系"):
+        offset(insert, x=0.1, frame="typo")
+    with pytest.raises(ValueError, match="press_down"):
+        pick_sequence(plan, {**path, "press_down": float("nan")})
+
+
+def test_executor_adapter_and_offline_cli_regression(calibration_path, pipeline_config_path, tmp_path, monkeypatch):
+    """验证 DryRunExecutor、规划后取消门控，以及 run_grasp --offline-dir 全链路回归。"""
     cal = load_head_camera_calibration(calibration_path)
     T_base_cam = _ex001_T_base_cam()
     orig_rgb, mask_rgb, disp_f16, _, _, _ = _synthesize_coffee_box_scene(
@@ -394,6 +412,7 @@ def test_executor_adapter_and_offline_cli_regression(calibration_path, pipeline_
 
     cfg_data = yaml.safe_load(Path(pipeline_config_path).read_text(encoding="utf-8"))
     cfg_data["visualization"]["debug_dir"] = str(tmp_path / "cli_debug")
+    cfg_data["grasp"]["path"]["lift_up"] = 0.012
     tmp_cfg = tmp_path / "pipeline.yaml"
     tmp_cfg.write_text(yaml.safe_dump(cfg_data, allow_unicode=True), encoding="utf-8")
 
@@ -413,55 +432,46 @@ def test_executor_adapter_and_offline_cli_regression(calibration_path, pipeline_
     dry_exec = DryRunExecutor()
     out = run_pipeline(args, executor=dry_exec)
     assert out["ok"] is True
-    assert out["executed"] is True
+    assert not out["planned"] and not out["executed"]
     assert out["grasp_plan"].arm == "left"
-    assert [a.get("stage", a["action"]) for a in dry_exec.executed_actions] == [
-        "prepare",
-        "set_gripper",
-        "pre_grasp",
-        "grasp",
-        "set_gripper",
-        "lift_clear",
-        "retreat",
-        "shutdown",
+    assert out["actions"] is dry_exec.actions
+    assert [(mode, name) for mode, name, _ in dry_exec.actions] == [
+        ("Gripper", "open"), ("MoveJ", "pre"), ("MoveL", "insert"), ("MoveL", "press"),
+        ("Gripper", "close"), ("MoveL", "lift"), ("MoveL", "retreat"),
     ]
     assert (tmp_path / "cli_debug" / "ut_cli_offline" / "overlay_2d.png").exists()
     assert (tmp_path / "cli_debug" / "ut_cli_offline" / "scene_3d.png").exists()
+    summary_path = tmp_path / "cli_debug" / "ut_cli_offline" / "result_summary.json"
+    saved = json.loads(summary_path.read_text())["grasp_plan"]
+    assert [a["name"] for a in saved["actions"]] == [name for _, name, _ in dry_exec.actions]
+    lift = np.array(saved["waypoints"]["lift"]["xyz_m"])
+    press = np.array(saved["waypoints"]["press"]["xyz_m"])
+    assert lift - press == pytest.approx(0.012 * out["grasp_plan"].rotation_base[:, 2])
 
     # 即使跳过确认，--dry-run 也应完成模拟流程，传入的硬件执行器应收到零次调用。
     args.no_confirm = True
     hardware = _FakeHardwareExecutor()
+    # 在编排函数里替换路径，落盘和干跑均应直接使用新列表。
+    custom = [("MoveJ", "only_target", out["grasp_plan"].front_pose)]
+    changed = Mock(return_value=custom)
+    monkeypatch.setattr(run_grasp, "pick_sequence", changed)
     replay = run_pipeline(args, executor=hardware)
-    assert replay["executed"] is True
+    assert replay["ok"] and not replay["executed"]
     assert hardware.events == []
+    changed.assert_called_once()
+    assert replay["actions"] is custom
+    assert list(json.loads(summary_path.read_text())["grasp_plan"]["waypoints"]) == ["only_target"]
 
     # 测试真机执行器模式下：输入 'q' 取消不触发任何动臂动作
     hw_cancel = _FakeHardwareExecutor()
     ok_cancel = execute_pick_sequence(
-        hw_cancel, out["grasp_plan"], confirm_before_move=True, input_fn=lambda _: "q"
+        hw_cancel, out["grasp_plan"], out["actions"], confirm_before_move=True, input_fn=lambda _: "q"
     )
     assert ok_cancel is False
-    assert hw_cancel.events == []
-
-    # 测试真机执行器模式下：按 Enter 放行完整 4 段序列
-    hw_go = _FakeHardwareExecutor()
-    ok_go = execute_pick_sequence(
-        hw_go, out["grasp_plan"], confirm_before_move=True, input_fn=lambda _: ""
-    )
-    assert ok_go is True
-    assert [e[0] if e[0] != "move" else e[2] for e in hw_go.events] == [
-        "prepare",
-        "gripper",
-        "pre_grasp",
-        "grasp",
-        "gripper",
-        "lift_clear",
-        "retreat",
-        "shutdown",
-    ]
+    assert hw_cancel.events == [("plan", "left"), ("shutdown",)]
 
 
-def test_online_sdk_pick_from_cli(pipeline_config_path, calibration_path, monkeypatch):
+def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monkeypatch):
     cfg = run_grasp.load_pipeline_config(pipeline_config_path)
     cfg["visualization"]["save_debug"] = False
     tf = _ex001_T_base_cam()
@@ -480,49 +490,72 @@ def test_online_sdk_pick_from_cli(pipeline_config_path, calibration_path, monkey
     )
     client = Mock()
     client.infer_pair.return_value = pair
-    sdk = Mock()
-    sdk.move_tcp.side_effect = lambda arm, pose, stage_name: pose
-    make_sdk = Mock(return_value=sdk)
-    monkeypatch.setitem(sys.modules, "x2robot", SimpleNamespace())
-    monkeypatch.setitem(sys.modules, "grasp_box_executor", SimpleNamespace(SdkArmExecutor=make_sdk))
-    cfg["camera"]["sdk_server"] = "example:50051"
-    parser = build_arg_parser()
-    args = parser.parse_args(["--executor", "sdk", "--arm", "right", "--no-gui-vis"])
-    monkeypatch.setattr("builtins.input", lambda prompt: "q")
+    import seu_moveit_bringup as control
+
+    class PlanningOnly:
+        def __init__(self, **kwargs):
+            self.orders = []
+            self.closed = False
+
+        def plan_sequence(self, arm, sequence, **kwargs):
+            self.orders.append((arm, sequence))
+            return SimpleNamespace(steps=[])
+
+        def close(self):
+            self.closed = True
+
+    planner = PlanningOnly()
+    monkeypatch.setattr(control, "ArmControl", lambda **kw: planner)
+    args = build_arg_parser().parse_args(
+        ["--plan-only", "--executor", "moveit", "--arm", "right", "--no-gui-vis", "--no-confirm"]
+    )
     pair.mask_result.has_target = False
     assert run_pipeline(cfg, args=args, remote_client=client)["has_target"] is False
+    assert not planner.orders
     pair.mask_result.has_target = True
-    assert run_pipeline(cfg, args=args, remote_client=client)["executed"] is False
-    make_sdk.assert_not_called()
-
-    monkeypatch.setattr("builtins.input", lambda prompt: "")
     out = run_pipeline(cfg, args=args, remote_client=client)
-    assert out["executed"] and out["executor"] == "sdk"
-    make_sdk.assert_called_once_with(server="example:50051")
+    assert out["ok"] and out["planned"] and not out["executed"]
+    assert planner.closed
+    [(side, actions)] = planner.orders
+    assert side == "right"
     plan = out["grasp_plan"]
-    assert [call[0] for call in sdk.method_calls] == [
-        "prepare", "set_gripper", "move_tcp", "move_tcp", "set_gripper", "move_tcp",
-        "move_tcp", "shutdown",
+    assert [type(a) for a in actions] == [
+        control.Gripper, control.MoveJ, control.MoveL, control.MoveL, control.Gripper, control.MoveL, control.MoveL,
     ]
-    assert [call.args[:2] for call in sdk.move_tcp.call_args_list] == [
-        ("right", plan.waypoints[stage]) for stage in ("pre_grasp", "grasp", "lift_clear", "retreat")
+    assert [a.position for a in actions if isinstance(a, control.Gripper)] == [
+        plan.gripper_open_rad, plan.gripper_close_rad,
     ]
-    sdk.reset_mock()
-    sdk.move_tcp.side_effect = lambda *a, **kw: Pose6D(5., 0., 0., 0., 0., 0., 1.)
-    with pytest.raises(RuntimeError, match="pre_grasp"):
-        run_pipeline(cfg, args=args, remote_client=client)
-    sdk.set_gripper.assert_called_once_with("right", plan.gripper_open_rad)
-    sdk.move_tcp.assert_called_once()
-    sdk.shutdown.assert_called_once()
-
-    sdk.reset_mock()
-    cfg["executor"]["backend"] = "sdk"
-    args.dry_run = True
-    assert run_pipeline(cfg, args=args, remote_client=client)["executor"] == "dry-run"
-    assert sdk.method_calls == []
+    for action, (_, name, target) in zip(actions, out["actions"], strict=True):
+        assert action.name == name
+        if isinstance(action, control.Gripper):
+            continue
+        p, q = action.target.pose.position, action.target.pose.orientation
+        assert action.target.header.frame_id == "base_link"
+        assert [p.x, p.y, p.z] == pytest.approx(target.position)
+        assert [q.x, q.y, q.z, q.w] == pytest.approx(target.quat_xyzw)
 
 
-def test_offline_rejects_sdk_before_collecting_images(tmp_path):
-    args = build_arg_parser().parse_args(["--offline-dir", str(tmp_path), "--executor", "sdk"])
+def test_offline_rejects_moveit_execution_before_collecting_images(tmp_path):
+    args = build_arg_parser().parse_args(["--offline-dir", str(tmp_path), "--executor", "moveit"])
     with pytest.raises(ValueError, match="--offline-dir"):
         run_pipeline(args)
+
+
+def test_plan_only_cli_returns_success_without_execution(monkeypatch):
+    monkeypatch.setattr(run_grasp, "run_pipeline",
+                        lambda cfg, args: dict(ok=True, planned=True, executed=False))
+    assert run_grasp.main(["--plan-only"]) == 0
+
+
+def test_final_plan_failure_skips_confirmation_and_cleans_up(pipeline_config_path):
+    plan = build_grasp_plan(np.array([0.65, 0.28, 1.0]), np.array([1., 0., 0.]), np.eye(4))
+
+    class FailedPlan(_FakeHardwareExecutor):
+        def plan(self, arm, actions):
+            raise RuntimeError("retreat 规划失败")
+
+    actions = pick_sequence(plan, run_grasp.load_pipeline_config(pipeline_config_path)["grasp"]["path"])
+    executor = FailedPlan()
+    with pytest.raises(RuntimeError, match="retreat"):
+        execute_pick_sequence(executor, plan, actions, input_fn=lambda _: pytest.fail("不应进入确认"))
+    assert executor.events == [("shutdown",)]
