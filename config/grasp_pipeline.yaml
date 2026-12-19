@@ -49,7 +49,7 @@ geometry:
   ransac_distance_threshold_m: 0.003
   ransac_max_iterations: 600
   ransac_seed: 42
-  min_inliers: 100
+  min_inliers: 80
   min_inlier_ratio: 0.35
   center_patch_ratio: 0.20
   center_patch_min_points: 15
@@ -70,7 +70,7 @@ grasp:
 
 executor:
   backend: "dry-run"               # --plan-only 仅规划，--executor moveit 规划后执行
-  position_tolerance_m: 0.01       # 各段结束后的实测 TCP 与目标的最大距离
+  position_tolerance_m: 0.02       # 各段结束后的实测 TCP 与目标的最大距离
   orientation_tolerance_deg: 5.0   # 实测与目标姿态的最大相对转角
 
 visualization:

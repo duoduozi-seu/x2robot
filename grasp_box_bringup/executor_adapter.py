@@ -125,19 +125,23 @@ class MoveItPickExecutor(ArmExecutorBase):
         from rclpy.context import Context
         from seu_moveit_bringup import ArmControl, Gripper, MoveJ, MoveL
 
-        motions = {"MoveJ": MoveJ, "MoveL": MoveL}
-        sequence = [
-            Gripper(goal, name) if mode == "Gripper" else motions[mode](tcp_target(goal), name)
-            for mode, name, goal in actions
-        ]
         self.context = Context()
         rclpy.init(args=[], context=self.context)
         self.control = ArmControl(context=self.context, sdk_server=self.server)
+        # The grasp recipe stores motor radians. Only the ArmControl API uses 0..1.
+        max_rad = self.control.gripper_max_rad(arm) if any(mode == "Gripper" for mode, _, _ in actions) else None
+        motions = {"MoveJ": MoveJ, "MoveL": MoveL}
+        sequence = [
+            Gripper(goal / max_rad, name) if mode == "Gripper" else motions[mode](tcp_target(goal), name)
+            for mode, name, goal in actions
+        ]
         result = self.control.plan_sequence(
             arm, sequence, attempts=2,
             position_tolerance_m=self.position_tolerance_m,
             orientation_tolerance_deg=self.orientation_tolerance_deg,
         )
+        if max_rad is not None and result.gripper_max_rad != max_rad:
+            raise RuntimeError("夹爪量程已变化，请重新规划")
         for step in result.steps:
             if isinstance(step, Gripper):
                 continue

@@ -497,9 +497,13 @@ def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monke
             self.orders = []
             self.closed = False
 
+        def gripper_max_rad(self, arm):
+            assert arm == "right"
+            return 4.5
+
         def plan_sequence(self, arm, sequence, **kwargs):
             self.orders.append((arm, sequence))
-            return SimpleNamespace(steps=[])
+            return SimpleNamespace(steps=[], gripper_max_rad=4.5)
 
         def close(self):
             self.closed = True
@@ -522,9 +526,9 @@ def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monke
     assert [type(a) for a in actions] == [
         control.Gripper, control.MoveJ, control.MoveL, control.MoveL, control.Gripper, control.MoveL, control.MoveL,
     ]
-    assert [a.position for a in actions if isinstance(a, control.Gripper)] == [
+    assert [a.position * 4.5 for a in actions if isinstance(a, control.Gripper)] == pytest.approx([
         plan.gripper_open_rad, plan.gripper_close_rad,
-    ]
+    ])
     for action, (_, name, target) in zip(actions, out["actions"], strict=True):
         assert action.name == name
         if isinstance(action, control.Gripper):

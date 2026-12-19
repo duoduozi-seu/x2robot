@@ -11,20 +11,19 @@ import cv2
 import numpy as np
 import rclpy
 from cv_bridge import CvBridge
+from geometry_msgs.msg import PoseStamped
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.task import Future
 from rclpy.time import Time
 from rclpy.wait_for_message import wait_for_message
+from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformListener
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
-sys.path.append(str(PROJECT_ROOT.parent / "seu_moveit_bringup"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "seu_moveit_bringup"))
 
 from seu_moveit_bringup import ArmControl
-from grasp_box_bringup.executor_adapter import tcp_target
-from grasp_box_geometry.pose_builder import Pose6D
+from seu_moveit_bringup.lib.tcp import make_pose
 
 
 CAMERA_COLOR = "/camera_head_front/color"
@@ -33,6 +32,19 @@ TAG_DICTIONARIES = {
     "tag25h9": cv2.aruco.DICT_APRILTAG_25h9,
     "tag36h11": cv2.aruco.DICT_APRILTAG_36h11,
 }
+
+
+def tag_detector(tag_family):
+    dictionary = cv2.aruco.getPredefinedDictionary(TAG_DICTIONARIES[tag_family])
+    if hasattr(cv2.aruco, "ArucoDetector"):
+        params = cv2.aruco.DetectorParameters()
+        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        return cv2.aruco.ArucoDetector(dictionary, params).detectMarkers
+
+    # 开发容器中的 OpenCV 4.6 使用函数式接口。
+    params = cv2.aruco.DetectorParameters_create()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    return lambda gray: cv2.aruco.detectMarkers(gray, dictionary, parameters=params)
 
 
 def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
@@ -47,9 +59,7 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
         raise RuntimeError("等待头部相机 camera_info 超时")
 
     bridge = CvBridge()
-    dictionary = cv2.aruco.getPredefinedDictionary(TAG_DICTIONARIES[tag_family])
-    params = cv2.aruco.DetectorParameters_create()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    detect = tag_detector(tag_family)
     camera_matrix = np.asarray(info.k).reshape(3, 3)
     distortion = np.asarray(info.d)
     half = tag_size_m / 2.0
@@ -68,7 +78,7 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
             return
         frames += 1
         gray = bridge.imgmsg_to_cv2(image, desired_encoding="mono8")
-        corners, ids, _ = cv2.aruco.detectMarkers(gray, dictionary, parameters=params)
+        corners, ids, _ = detect(gray)
         if ids is None:
             return
         detected_id = int(ids[0, 0])
@@ -113,15 +123,23 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
         raise RuntimeError(f"已解算 {tag_family} ID {tag_id} 的位姿，图像时刻的 TF 查询失败：{tf_error}")
 
     p, q = tf.translation, tf.rotation
-    base_from_camera = Pose6D(p.x, p.y, p.z, q.x, q.y, q.z, q.w).to_matrix()
-    # 指尖停在 Tag 外侧 5 cm，TCP +X 指向 Tag 中心，TCP +Z 沿 Tag +Y。
+    base_from_camera = np.eye(4)
+    base_from_camera[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
+    base_from_camera[:3, 3] = [p.x, p.y, p.z]
+    # 指尖停在 Tag 外侧 5 cm，TCP +X 指向 Tag 中心。
     tag_from_tcp = np.array([
         [0, -1, 0, 0],
         [0, 0, 1, 0],
         [-1, 0, 0, 0.05],
         [0, 0, 0, 1],
     ])
-    target = Pose6D.from_matrix(base_from_camera @ camera_from_tag @ tag_from_tcp)
+    base_from_tcp = base_from_camera @ camera_from_tag @ tag_from_tcp
+    # 标签倒贴时绕指尖前向轴转 180°，让夹爪 +Z 朝上，避免翻腕。
+    if base_from_tcp[2, 2] < 0:
+        base_from_tcp[:3, 1:3] *= -1
+    target = PoseStamped()
+    target.header.frame_id = "base_link"
+    target.pose = make_pose(base_from_tcp[:3, 3], Rotation.from_matrix(base_from_tcp[:3, :3]))
     return tag_id, target
 
 
@@ -144,17 +162,19 @@ def main():
         finally:
             node.destroy_node()
 
+        p, q = target.pose.position, target.pose.orientation
         print(
             f"Tag {tag_id} 左臂 TCP 目标（base_link）"
-            f" xyz=({target.x:.4f}, {target.y:.4f}, {target.z:.4f}) m"
-            f" quat=({target.qx:.4f}, {target.qy:.4f}, {target.qz:.4f}, {target.qw:.4f})",
+            f" xyz=({p.x:.4f}, {p.y:.4f}, {p.z:.4f}) m"
+            f" quat=({q.x:.4f}, {q.y:.4f}, {q.z:.4f}, {q.w:.4f})",
             flush=True,
         )
         with ArmControl(sdk_server=args.sdk_server) as controller:
-            plan = controller.plan_l("left", tcp_target(target), velocity=0.08)
-            print(f"TCP 直线规划成功，{len(plan.joint_trajectory.points)} 个轨迹点")
+            plan = controller.plan_j("left", target, velocity=0.08, acceleration=0.08)
+            print(f"左臂 TCP 位姿规划成功，{len(plan.joint_trajectory.points)} 个轨迹点")
             if args.execute:
                 controller.execute(plan).wait()
+                print("左臂执行完成")
     finally:
         rclpy.try_shutdown()
 
