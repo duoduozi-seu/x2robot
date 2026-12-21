@@ -1,4 +1,4 @@
-"""pytest 公共配置：将 grasp_box 根目录加入 sys.path 并提供真源配置路径。"""
+"""pytest 公共配置：将 grasp_box 与同级包根目录加入 sys.path 并提供真源配置路径。"""
 
 from pathlib import Path
 import sys
@@ -6,8 +6,14 @@ import sys
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+SRC_ROOT = PROJECT_ROOT.parent
+for _p in (
+    PROJECT_ROOT,
+    SRC_ROOT / "seu_moveit_bringup",
+    SRC_ROOT / "seu_task_manager",
+):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
 
 
 @pytest.fixture(scope="session")

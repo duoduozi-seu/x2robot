@@ -24,10 +24,11 @@ from scipy.spatial.transform import Rotation
 from grasp_box_bringup.executor_adapter import (
     ArmExecutorBase,
     DryRunExecutor,
-    execute_pick_sequence,
     pick_sequence,
 )
+from grasp_box_bringup.pipeline_api import SurfaceObservation
 from grasp_box_bringup.run_grasp import load_pipeline_config, main as cli_main
+from seu_task_manager.task_fsm import TaskStateMachine
 from grasp_box_geometry.plane_fitting import fit_front_plane
 from grasp_box_geometry.pose_builder import build_grasp_plan
 from grasp_box_geometry.rgbd_align import align_disparity_to_rgb_mask
@@ -37,6 +38,7 @@ from grasp_box_geometry.visualizer import (
     show_3d_scene,
 )
 from grasp_box_vision.camera_capture import (
+    CaptureBundle,
     HeadCameraCalibration,
     load_head_camera_calibration,
 )
@@ -253,7 +255,7 @@ def test_synthetic_3d_geometry_precision_and_pose_builder():
     assert plan_forced_right.arm == "right"
 
 
-def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path, pipeline_config_path):
+def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path, pipeline_config_path, monkeypatch):
     """验证 2D 叠加图、3D 无头落盘、执行器真机确认门禁与 run_grasp.py --offline-dir 全链路回归。"""
     cal = load_head_camera_calibration(CALIB_PATH)
     center_gt_cam = np.array([-0.06, -0.02, 0.82], dtype=np.float64)
@@ -302,9 +304,24 @@ def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path, pipeline_config
     ):
         assert (dump_dir / fname).exists(), f"缺少落盘文件 {fname}"
 
-    # 2. 验证执行器抽象基类：DryRunExecutor 完整跑通抓取路径 + 模拟真机执行器按 q 取消不发任何指令
+    # 2. 验证状态机 + 执行器抽象基类：DryRunExecutor 完整跑通抓取路径 + 模拟真机执行器按 q 取消不发任何指令
+    base_cfg = load_pipeline_config(pipeline_config_path)
+    base_cfg["visualization"]["save_debug"] = False
+    obs_stub = SurfaceObservation(
+        request_id="ut_fsm_gate",
+        has_target=True,
+        bundle=CaptureBundle(orig_rgb, orig_rgb, orig_rgb, 0.0),
+        t_base_cam=t_base_cam,
+        calibration=cal,
+        plane_fit=plane,
+        target_mask_orig=mask_rgb,
+        disparity=disp_f16,
+    )
+    monkeypatch.setattr("seu_task_manager.task_fsm.perceive_box_surface", lambda *a, **kw: obs_stub)
+
     dry = DryRunExecutor()
-    assert execute_pick_sequence(dry, plan, actions, confirm_before_move=True) is True
+    dry_res = TaskStateMachine(base_cfg, executor=dry, dry_run=True, no_gui_vis=True).run()
+    assert dry_res["ok"] is True
     assert [name for mode, name, _ in dry.actions if mode != "Gripper"] == [
         "pre", "insert", "press", "lift", "retreat",
     ]
@@ -322,12 +339,19 @@ def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path, pipeline_config
             pass
 
     real_abort = _MockRealExecutor()
-    assert execute_pick_sequence(real_abort, plan, actions, confirm_before_move=True, input_fn=lambda _: "q") is False
+    abort_res = TaskStateMachine(
+        base_cfg, executor=real_abort, no_gui_vis=True, no_confirm=False, input_fn=lambda _: "q"
+    ).run()
+    assert abort_res["ok"] is False
     assert real_abort.moved is False
 
     real_go = _MockRealExecutor()
-    assert execute_pick_sequence(real_go, plan, actions, confirm_before_move=True, input_fn=lambda _: "") is True
+    go_res = TaskStateMachine(
+        base_cfg, executor=real_go, no_gui_vis=True, no_confirm=False, input_fn=lambda _: ""
+    ).run()
+    assert go_res["ok"] is True and go_res["executed"] is True
     assert real_go.moved is True
+    monkeypatch.undo()
 
     # 3. 验证 run_grasp.py CLI --offline-dir 全链路回归（直接复用刚刚落盘的 dump_dir！）
     cfg_copy = tmp_path / "pipeline.yaml"

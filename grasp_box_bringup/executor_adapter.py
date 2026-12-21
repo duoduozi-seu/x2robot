@@ -1,10 +1,10 @@
-"""抓取任务只编排动作。TCP 规划、状态传递和轨迹执行由公共 ArmControl 负责。"""
+"""抓取任务动作编排与会话级执行器适配器。TCP 规划、状态传递和轨迹执行由公共 ArmControl 负责。"""
 
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import replace
-from typing import Callable, Mapping
+from typing import Mapping
 
 import numpy as np
 
@@ -58,8 +58,10 @@ def format_grasp_plan_summary(plan, actions):
     for mode, name, goal in actions:
         if isinstance(goal, Pose6D):
             r, p, y = goal.to_rpy_deg()
-            detail = (f"xyz=({goal.x:+.4f}, {goal.y:+.4f}, {goal.z:+.4f}) m "
-                      f"rpy=({r:+.1f}, {p:+.1f}, {y:+.1f}) deg")
+            detail = (
+                f"xyz=({goal.x:+.4f}, {goal.y:+.4f}, {goal.z:+.4f}) m "
+                f"rpy=({r:+.1f}, {p:+.1f}, {y:+.1f}) deg"
+            )
         else:
             detail = f"{goal:.3f} rad"
         lines.append(f"  {mode:7s} {name:12s} {detail}")
@@ -68,6 +70,18 @@ def format_grasp_plan_summary(plan, actions):
 
 class ArmExecutorBase(ABC):
     is_dry_run = False
+
+    def open(self):
+        """初始化会话级规划/执行资源（可重入）。"""
+        return self
+
+    def __enter__(self):
+        self.open()
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.shutdown()
+        return False
 
     @abstractmethod
     def plan(self, arm, actions):
@@ -79,7 +93,7 @@ class ArmExecutorBase(ABC):
 
     @abstractmethod
     def shutdown(self):
-        """释放本次规划使用的资源。"""
+        """释放本次会话使用的资源。"""
 
 
 class DryRunExecutor(ArmExecutorBase):
@@ -92,6 +106,7 @@ class DryRunExecutor(ArmExecutorBase):
 
     def plan(self, arm, actions):
         self.actions = actions
+        return actions
 
     def execute(self, result):
         pass
@@ -112,31 +127,69 @@ def tcp_target(pose: Pose6D):
 
 
 class MoveItPickExecutor(ArmExecutorBase):
-    def __init__(self, server, extra_site_packages, position_tolerance_m, orientation_tolerance_deg):
+    """会话级 MoveIt 规划与 SDK 执行适配器。
+
+    在进入状态机 `with executor:` 时只创建一次 `rclpy.Context` 与 `ArmControl`，
+    供首选臂规划、换手重规划以及最终轨迹下发全程复用，退出时统一 `shutdown()`。
+    """
+
+    def __init__(
+        self,
+        server: str,
+        extra_site_packages: str | None,
+        position_tolerance_m: float,
+        orientation_tolerance_deg: float,
+        attempts_per_arm: int = 3,
+    ):
+        if type(attempts_per_arm) is not int or attempts_per_arm < 1:
+            raise ValueError("attempts_per_arm 必须为正整数")
         self.server = server
         self.extra_site_packages = extra_site_packages
         self.position_tolerance_m = position_tolerance_m
         self.orientation_tolerance_deg = orientation_tolerance_deg
+        self.attempts_per_arm = attempts_per_arm
         self.control = None
         self.context = None
 
-    def plan(self, arm, actions):
+    def open(self):
+        if self.control is not None:
+            return self
         import rclpy
         from rclpy.context import Context
-        from seu_moveit_bringup import ArmControl, Gripper, MoveJ, MoveL
+        from seu_moveit_bringup import ArmControl
 
-        self.context = Context()
-        rclpy.init(args=[], context=self.context)
-        self.control = ArmControl(context=self.context, sdk_server=self.server)
+        ctx = Context()
+        rclpy.init(args=[], context=ctx)
+        try:
+            self.control = ArmControl(context=ctx, sdk_server=self.server)
+        except Exception:
+            ctx.try_shutdown()
+            raise
+        self.context = ctx
+        return self
+
+    def plan(self, arm, actions):
+        from seu_moveit_bringup import Gripper, MoveJ, MoveL
+
+        if self.control is None:
+            self.open()
         # The grasp recipe stores motor radians. Only the ArmControl API uses 0..1.
-        max_rad = self.control.gripper_max_rad(arm) if any(mode == "Gripper" for mode, _, _ in actions) else None
+        max_rad = (
+            self.control.gripper_max_rad(arm)
+            if any(mode == "Gripper" for mode, _, _ in actions)
+            else None
+        )
         motions = {"MoveJ": MoveJ, "MoveL": MoveL}
         sequence = [
-            Gripper(goal / max_rad, name) if mode == "Gripper" else motions[mode](tcp_target(goal), name)
+            Gripper(goal / max_rad, name)
+            if mode == "Gripper"
+            else motions[mode](tcp_target(goal), name)
             for mode, name, goal in actions
         ]
         result = self.control.plan_sequence(
-            arm, sequence, attempts=2,
+            arm,
+            sequence,
+            attempts=self.attempts_per_arm,
             position_tolerance_m=self.position_tolerance_m,
             orientation_tolerance_deg=self.orientation_tolerance_deg,
         )
@@ -147,11 +200,15 @@ class MoveItPickExecutor(ArmExecutorBase):
                 continue
             points = step.trajectory.joint_trajectory.points
             stamp = points[-1].time_from_start
-            print(f"[PLAN] {step.motion.name} 通过，{len(points)} 点，"
-                  f"{stamp.sec + stamp.nanosec * 1e-9:.3f} s")
+            print(
+                f"[PLAN] {arm} {step.motion.name} 通过，{len(points)} 点，"
+                f"{stamp.sec + stamp.nanosec * 1e-9:.3f} s"
+            )
         return result
 
     def execute(self, result):
+        if self.control is None:
+            raise RuntimeError("执行前必须先初始化并完成 MoveIt 预规划")
         from grasp_box_vision.camera_capture import import_x2robot
 
         import_x2robot(self.extra_site_packages)
@@ -166,31 +223,3 @@ class MoveItPickExecutor(ArmExecutorBase):
             if self.context is not None:
                 self.context.try_shutdown()
                 self.context = None
-
-
-def execute_pick_sequence(
-    executor: ArmExecutorBase,
-    plan: GraspPlan,
-    actions: list[tuple[str, str, Pose6D | float]],
-    *,
-    plan_only: bool = False,
-    confirm_before_move: bool = True,
-    input_fn: Callable[[str], str] | None = None,
-) -> bool:
-    """整组通过后才允许确认和执行。仅规划成功也返回 True。"""
-    print(format_grasp_plan_summary(plan, actions))
-    try:
-        result = executor.plan(plan.arm, actions)
-        if executor.is_dry_run or plan_only:
-            return True
-        if confirm_before_move:
-            try:
-                answer = (input_fn or input)("全部规划通过。请核对环境和路径，按 Enter 执行，其他输入取消。")
-            except (EOFError, KeyboardInterrupt):
-                return False
-            if answer.strip():
-                return False
-        executor.execute(result)
-        return True
-    finally:
-        executor.shutdown()

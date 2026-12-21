@@ -27,12 +27,13 @@ from scipy.spatial.transform import Rotation
 from grasp_box_bringup.executor_adapter import (
     ArmExecutorBase,
     DryRunExecutor,
-    execute_pick_sequence,
     offset,
     pick_sequence,
 )
-from grasp_box_bringup import run_grasp
-from grasp_box_bringup.run_grasp import build_arg_parser, run_pipeline
+from grasp_box_bringup import pipeline_api, run_grasp
+from grasp_box_bringup.run_grasp import build_arg_parser
+from seu_task_manager.run_task import run_task_from_args
+from seu_task_manager.task_fsm import TaskStateMachine
 from grasp_box_geometry.plane_fitting import fit_front_plane
 from grasp_box_geometry.pose_builder import build_grasp_plan
 from grasp_box_geometry.rgbd_align import align_disparity_to_rgb_mask
@@ -430,7 +431,7 @@ def test_executor_adapter_and_offline_cli_regression(calibration_path, pipeline_
         ]
     )
     dry_exec = DryRunExecutor()
-    out = run_pipeline(args, executor=dry_exec)
+    out = run_task_from_args(cfg_data, args, executor=dry_exec)
     assert out["ok"] is True
     assert not out["planned"] and not out["executed"]
     assert out["grasp_plan"].arm == "left"
@@ -454,20 +455,40 @@ def test_executor_adapter_and_offline_cli_regression(calibration_path, pipeline_
     # 在编排函数里替换路径，落盘和干跑均应直接使用新列表。
     custom = [("MoveJ", "only_target", out["grasp_plan"].front_pose)]
     changed = Mock(return_value=custom)
-    monkeypatch.setattr(run_grasp, "pick_sequence", changed)
-    replay = run_pipeline(args, executor=hardware)
+    monkeypatch.setattr(pipeline_api, "pick_sequence", changed)
+    replay = run_task_from_args(cfg_data, args, executor=hardware)
     assert replay["ok"] and not replay["executed"]
     assert hardware.events == []
     changed.assert_called_once()
     assert replay["actions"] is custom
     assert list(json.loads(summary_path.read_text())["grasp_plan"]["waypoints"]) == ["only_target"]
+    monkeypatch.undo()
 
     # 测试真机执行器模式下：输入 'q' 取消不触发任何动臂动作
-    hw_cancel = _FakeHardwareExecutor()
-    ok_cancel = execute_pick_sequence(
-        hw_cancel, out["grasp_plan"], out["actions"], confirm_before_move=True, input_fn=lambda _: "q"
+    obs_stub = pipeline_api.SurfaceObservation(
+        request_id="ut_cancel_gate",
+        has_target=True,
+        bundle=CaptureBundle(orig_rgb, orig_rgb, orig_rgb, 0.0),
+        t_base_cam=T_base_cam,
+        calibration=cal,
+        plane_fit=out["plane_fit"],
+        target_mask_orig=mask_rgb,
+        disparity=disp_f16,
     )
-    assert ok_cancel is False
+    monkeypatch.setattr("seu_task_manager.task_fsm.perceive_box_surface", lambda *a, **kw: obs_stub)
+    cfg_no_save = json.loads(json.dumps(cfg_data))
+    cfg_no_save["visualization"]["save_debug"] = False
+    hw_cancel = _FakeHardwareExecutor()
+    cancel_res = TaskStateMachine(
+        cfg_no_save,
+        executor=hw_cancel,
+        no_gui_vis=True,
+        no_confirm=False,
+        input_fn=lambda _: "q",
+    ).run()
+    assert cancel_res["ok"] is False
+    assert cancel_res["planned"] is True
+    assert cancel_res["executed"] is False
     assert hw_cancel.events == [("plan", "left"), ("shutdown",)]
 
 
@@ -481,9 +502,9 @@ def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monke
         T_base_cam=tf,
     )
     bundle = CaptureBundle(rgb, rgb, rgb, 0.)
-    monkeypatch.setattr(run_grasp, "_acquire_images_and_tf", lambda *a, **kw: (bundle, tf))
+    monkeypatch.setattr(pipeline_api, "acquire_images_and_tf", lambda *a, **kw: (bundle, tf))
     warp = SimpleNamespace(lane_warp_rgb=rgb, homography_H=np.eye(3))
-    monkeypatch.setattr(run_grasp, "_acquire_lane_warp_maybe_offline", lambda *a, **kw: warp)
+    monkeypatch.setattr(pipeline_api, "acquire_lane_warp_maybe_offline", lambda *a, **kw: warp)
     pair = PairInferenceResult(
         "test", "sequential", TargetMaskResponse(True, "test", True, target_mask_orig=mask),
         DisparityResponse(True, "test", disp, list(disp.shape)), False,
@@ -502,7 +523,7 @@ def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monke
             return 4.5
 
         def plan_sequence(self, arm, sequence, **kwargs):
-            self.orders.append((arm, sequence))
+            self.orders.append((arm, sequence, kwargs.get("attempts")))
             return SimpleNamespace(steps=[], gripper_max_rad=4.5)
 
         def close(self):
@@ -514,14 +535,16 @@ def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monke
         ["--plan-only", "--executor", "moveit", "--arm", "right", "--no-gui-vis", "--no-confirm"]
     )
     pair.mask_result.has_target = False
-    assert run_pipeline(cfg, args=args, remote_client=client)["has_target"] is False
+    assert run_task_from_args(cfg, args, remote_client=client)["has_target"] is False
     assert not planner.orders
+    planner.closed = False
     pair.mask_result.has_target = True
-    out = run_pipeline(cfg, args=args, remote_client=client)
+    out = run_task_from_args(cfg, args, remote_client=client)
     assert out["ok"] and out["planned"] and not out["executed"]
     assert planner.closed
-    [(side, actions)] = planner.orders
+    [(side, actions, attempts)] = planner.orders
     assert side == "right"
+    assert attempts == cfg["executor"]["plan_attempts_per_arm"]
     plan = out["grasp_plan"]
     assert [type(a) for a in actions] == [
         control.Gripper, control.MoveJ, control.MoveL, control.MoveL, control.Gripper, control.MoveL, control.MoveL,
@@ -539,27 +562,55 @@ def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monke
         assert [q.x, q.y, q.z, q.w] == pytest.approx(target.quat_xyzw)
 
 
-def test_offline_rejects_moveit_execution_before_collecting_images(tmp_path):
+def test_offline_rejects_moveit_execution_before_collecting_images(pipeline_config_path, tmp_path):
+    cfg = run_grasp.load_pipeline_config(pipeline_config_path)
     args = build_arg_parser().parse_args(["--offline-dir", str(tmp_path), "--executor", "moveit"])
     with pytest.raises(ValueError, match="--offline-dir"):
-        run_pipeline(args)
+        run_task_from_args(cfg, args)
 
 
 def test_plan_only_cli_returns_success_without_execution(monkeypatch):
-    monkeypatch.setattr(run_grasp, "run_pipeline",
+    monkeypatch.setattr(run_grasp, "run_task_from_args",
                         lambda cfg, args: dict(ok=True, planned=True, executed=False))
     assert run_grasp.main(["--plan-only"]) == 0
 
 
-def test_final_plan_failure_skips_confirmation_and_cleans_up(pipeline_config_path):
-    plan = build_grasp_plan(np.array([0.65, 0.28, 1.0]), np.array([1., 0., 0.]), np.eye(4))
+def test_final_plan_failure_skips_confirmation_and_cleans_up(pipeline_config_path, calibration_path, monkeypatch):
+    cfg = run_grasp.load_pipeline_config(pipeline_config_path)
+    cfg["visualization"]["save_debug"] = False
+    cal = load_head_camera_calibration(calibration_path)
+    tf = _ex001_T_base_cam()
+    rgb, mask, disp, *_ = _synthesize_coffee_box_scene(
+        cal, p_front_base=np.array([0.82, 0.12, 1.18]), n_in_base=np.array([1., 0., 0.]), T_base_cam=tf
+    )
+    aligned = align_disparity_to_rgb_mask(disp, mask, cal)
+    fit = fit_front_plane(aligned.points_cam, aligned.pixels_uv, mask)
+    obs = pipeline_api.SurfaceObservation(
+        request_id="ut_fail_cleanup",
+        has_target=True,
+        bundle=CaptureBundle(rgb, rgb, rgb, 0.0),
+        t_base_cam=tf,
+        calibration=cal,
+        plane_fit=fit,
+        target_mask_orig=mask,
+        disparity=disp,
+    )
+    monkeypatch.setattr("seu_task_manager.task_fsm.perceive_box_surface", lambda *a, **kw: obs)
 
     class FailedPlan(_FakeHardwareExecutor):
         def plan(self, arm, actions):
+            self.events.append(("plan_fail", arm))
             raise RuntimeError("retreat 规划失败")
 
-    actions = pick_sequence(plan, run_grasp.load_pipeline_config(pipeline_config_path)["grasp"]["path"])
     executor = FailedPlan()
-    with pytest.raises(RuntimeError, match="retreat"):
-        execute_pick_sequence(executor, plan, actions, input_fn=lambda _: pytest.fail("不应进入确认"))
-    assert executor.events == [("shutdown",)]
+    res = TaskStateMachine(
+        cfg,
+        executor=executor,
+        no_switch_arm=True,
+        no_gui_vis=True,
+        input_fn=lambda _: pytest.fail("不应进入确认"),
+    ).run()
+    assert res["ok"] is False
+    assert res["planned"] is False
+    assert res["executed"] is False
+    assert executor.events == [("plan_fail", "left"), ("shutdown",)]
