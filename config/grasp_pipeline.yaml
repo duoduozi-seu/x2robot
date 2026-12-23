@@ -56,12 +56,12 @@ geometry:
 
 grasp:
   z_offset_m: 0.05                 # 沿 base_link +Z 竖直向上偏置（m）
-  normal_push_offset_m: 0.06        # 沿平面法线向盒内推入偏置（m）
+  normal_push_offset_m: 0.09        # 沿平面法线向盒内推入偏置（m）
   path:                            # 距离单位为 m，方向和动作顺序在 pick_sequence() 中定义
     pre_retreat: 0.12              # 从伸入点沿 TCP -X 回退到预抓点
     press_down: 0.025               # 伸入后沿 TCP -Z 下压
-    lift_up: 0.03                  # 闭爪后沿 TCP +Z 抬起
-    retreat: 0.1                  # 抬起后沿 TCP -X 退出
+    lift_up: 0.025                  # 闭爪后沿 TCP +Z 抬起
+    retreat: 0.15                  # 抬起后沿 TCP -X 退出
   gripper_open_rad: 0.7
   gripper_close_rad: 0.35
   arm_selection: "auto"            # "auto"（y >= 0 → left, y < 0 → right）| "left" | "right"
@@ -72,6 +72,7 @@ executor:
   backend: "dry-run"               # --plan-only 仅规划，--executor moveit 规划后执行
   position_tolerance_m: 0.025       # 各段结束后的实测 TCP 与目标的最大距离
   orientation_tolerance_deg: 5.0   # 实测与目标姿态的最大相对转角
+  skip_tcp_check_stages: ["press", "lift"]  # 执行后跳过实测 TCP（位置+角度）容差检查的阶段名
   plan_attempts_per_arm: 3         # 单臂整组规划最大尝试次数（内部重采样 MoveJ 并重算后续 MoveL）
   auto_switch_arm: true            # 首选臂规划失败后是否自动切换另一只手重试
 

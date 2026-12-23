@@ -299,6 +299,7 @@ def build_executor_from_config(
                 position_tolerance_m=float(settings.get("position_tolerance_m", 0.01)),
                 orientation_tolerance_deg=float(settings.get("orientation_tolerance_deg", 5.0)),
                 attempts_per_arm=int(settings.get("plan_attempts_per_arm", 3)),
+                skip_tcp_check_stages=settings.get("skip_tcp_check_stages") or (),
             )
         else:
             raise ValueError(f"未知 executor.backend={chosen_backend!r}，可选 dry-run 或 moveit")

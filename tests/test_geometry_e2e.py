@@ -556,6 +556,7 @@ def test_online_plan_only_from_cli(pipeline_config_path, calibration_path, monke
         assert action.name == name
         if isinstance(action, control.Gripper):
             continue
+        assert action.check_tcp is (name not in {"press", "lift"})
         p, q = action.target.pose.position, action.target.pose.orientation
         assert action.target.header.frame_id == "base_link"
         assert [p.x, p.y, p.z] == pytest.approx(target.position)

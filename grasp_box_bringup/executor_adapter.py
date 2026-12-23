@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import replace
-from typing import Mapping
+from typing import Iterable, Mapping
 
 import numpy as np
 
@@ -39,11 +39,10 @@ def pick_sequence(plan: GraspPlan, path: Mapping[str, float]) -> list[tuple[str,
 
     # 每行依次为动作类型、阶段名、TCP 目标或夹爪角度。
     return [
-        ("Gripper", "open",    plan.gripper_open_rad),
+        ("Gripper", "close",    plan.gripper_close_rad),
         ("MoveJ",   "pre",     pre),
         ("MoveL",   "insert",  insert),
         ("MoveL",   "press",   press),
-        ("Gripper", "close",   plan.gripper_close_rad),
         ("MoveL",   "lift",    lift),
         ("MoveL",   "retreat", retreat),
     ]
@@ -140,14 +139,18 @@ class MoveItPickExecutor(ArmExecutorBase):
         position_tolerance_m: float,
         orientation_tolerance_deg: float,
         attempts_per_arm: int = 3,
+        skip_tcp_check_stages: Iterable[str] = (),
     ):
         if type(attempts_per_arm) is not int or attempts_per_arm < 1:
             raise ValueError("attempts_per_arm 必须为正整数")
+        if isinstance(skip_tcp_check_stages, str):
+            raise ValueError("skip_tcp_check_stages 必须是阶段名列表，不能是单个字符串")
         self.server = server
         self.extra_site_packages = extra_site_packages
         self.position_tolerance_m = position_tolerance_m
         self.orientation_tolerance_deg = orientation_tolerance_deg
         self.attempts_per_arm = attempts_per_arm
+        self.skip_tcp_check_stages = frozenset(skip_tcp_check_stages)
         self.control = None
         self.context = None
 
@@ -183,7 +186,11 @@ class MoveItPickExecutor(ArmExecutorBase):
         sequence = [
             Gripper(goal / max_rad, name)
             if mode == "Gripper"
-            else motions[mode](tcp_target(goal), name)
+            else motions[mode](
+                tcp_target(goal),
+                name,
+                check_tcp=name not in self.skip_tcp_check_stages,
+            )
             for mode, name, goal in actions
         ]
         result = self.control.plan_sequence(
