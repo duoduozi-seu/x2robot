@@ -82,7 +82,7 @@ def test_auto_primary_fails_switches_to_other_arm_single_arm_control_session(
     monkeypatch.setattr("seu_task_manager.task_fsm.perceive_box_surface", _fake_perceive)
     monkeypatch.setattr(cam_mod, "import_x2robot", lambda *a, **kw: None)
 
-    lifecycle = {"created": 0, "closed": 0, "plan_calls": [], "executed": []}
+    lifecycle = {"created": 0, "closed": 0, "plan_calls": [], "executed": [], "homed": []}
 
     class _SessionArmControl:
         def __init__(self, **kwargs):
@@ -102,6 +102,10 @@ def test_auto_primary_fails_switches_to_other_arm_single_arm_control_session(
         def execute_sequence(self, seq_plan):
             assert not self.closed
             lifecycle["executed"].append(seq_plan.arm)
+
+        def move_home(self, group):
+            assert not self.closed
+            lifecycle["homed"].append(group)
 
         def close(self):
             self.closed = True

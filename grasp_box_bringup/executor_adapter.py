@@ -90,6 +90,9 @@ class ArmExecutorBase(ABC):
     def execute(self, result):
         """只执行已经规划好的结果。"""
 
+    def go_home(self, arm):
+        """将指定机械臂回到 ik_homing 姿态（干跑默认空实现）。"""
+
     @abstractmethod
     def shutdown(self):
         """释放本次会话使用的资源。"""
@@ -220,6 +223,14 @@ class MoveItPickExecutor(ArmExecutorBase):
 
         import_x2robot(self.extra_site_packages)
         self.control.execute_sequence(result)
+
+    def go_home(self, arm):
+        if self.control is None:
+            self.open()
+        from grasp_box_vision.camera_capture import import_x2robot
+
+        import_x2robot(self.extra_site_packages)
+        self.control.move_home(f"{arm}_arm")
 
     def shutdown(self):
         try:
