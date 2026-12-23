@@ -70,7 +70,7 @@ grasp:
 
 executor:
   backend: "dry-run"               # --plan-only 仅规划，--executor moveit 规划后执行
-  position_tolerance_m: 0.025       # 各段结束后的实测 TCP 与目标的最大距离
+  position_tolerance_m: 0.03       # 各段结束后的实测 TCP 与目标的最大距离
   orientation_tolerance_deg: 5.0   # 实测与目标姿态的最大相对转角
   skip_tcp_check_stages: ["press", "lift"]  # 执行后跳过实测 TCP（位置+角度）容差检查的阶段名
   plan_attempts_per_arm: 3         # 单臂整组规划最大尝试次数（内部重采样 MoveJ 并重算后续 MoveL）

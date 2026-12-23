@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import replace
+import time
 from typing import Iterable, Mapping
 
 import numpy as np
@@ -89,6 +90,9 @@ class ArmExecutorBase(ABC):
     @abstractmethod
     def execute(self, result):
         """只执行已经规划好的结果。"""
+
+    def backup_chassis(self, distance_m: float = 0.2, speed_mps: float = 0.1):
+        """开环匀速直线后退底盘（干跑默认空实现）。"""
 
     def go_home(self, arm):
         """将指定机械臂回到 ik_homing 姿态（干跑默认空实现）。"""
@@ -223,6 +227,40 @@ class MoveItPickExecutor(ArmExecutorBase):
 
         import_x2robot(self.extra_site_packages)
         self.control.execute_sequence(result)
+
+    def backup_chassis(self, distance_m: float = 0.2, speed_mps: float = 0.1):
+        if distance_m <= 0 or speed_mps <= 0:
+            raise ValueError("distance_m 与 speed_mps 必须为正数")
+        if self.control is None:
+            self.open()
+        from grasp_box_vision.camera_capture import import_x2robot
+
+        import_x2robot(self.extra_site_packages)
+        sdk_backend = self.control._sdk
+        sdk_backend.prepare()
+        robot, sdk = sdk_backend._robot, sdk_backend._types
+
+        reply = robot.chassis.set_control_mode(
+            sdk.ChassisControlModeParam(mode=sdk.ChassisControlMode.VELOCITY),
+            timeout=3.0,
+        )
+        if not reply.is_success:
+            raise RuntimeError(f"切换底盘速度模式失败：{reply.error_message}")
+
+        dt = 0.05  # 20 Hz（SDK 要求 >10 Hz 才响应）
+        steps = max(1, int(round(distance_m / speed_mps / dt)))
+        vel = sdk.ChassisVelocity(vel_x=-speed_mps, vel_y=0.0, vel_yaw=0.0)
+        zero = sdk.ChassisVelocity(vel_x=0.0, vel_y=0.0, vel_yaw=0.0)
+        try:
+            for _ in range(steps):
+                vel_reply = robot.chassis.set_velocity(vel, timeout=1.0)
+                if not vel_reply.is_success:
+                    raise RuntimeError(f"底盘后退速度下发失败：{vel_reply.error_message}")
+                time.sleep(dt)
+        finally:
+            for _ in range(5):
+                robot.chassis.set_velocity(zero, timeout=1.0)
+                time.sleep(dt)
 
     def go_home(self, arm):
         if self.control is None:

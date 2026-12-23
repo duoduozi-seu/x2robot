@@ -81,13 +81,40 @@ def test_auto_primary_fails_switches_to_other_arm_single_arm_control_session(
 
     monkeypatch.setattr("seu_task_manager.task_fsm.perceive_box_surface", _fake_perceive)
     monkeypatch.setattr(cam_mod, "import_x2robot", lambda *a, **kw: None)
+    monkeypatch.setattr("grasp_box_bringup.executor_adapter.time.sleep", lambda _: None)
 
     lifecycle = {"created": 0, "closed": 0, "plan_calls": [], "executed": [], "homed": []}
+
+    class _FakeSdkTypes:
+        class ChassisControlMode:
+            VELOCITY = 2
+
+        class ChassisControlModeParam:
+            def __init__(self, mode):
+                self.mode = mode
+
+        class ChassisVelocity:
+            def __init__(self, vel_x, vel_y, vel_yaw):
+                self.vel_x, self.vel_y, self.vel_yaw = vel_x, vel_y, vel_yaw
 
     class _SessionArmControl:
         def __init__(self, **kwargs):
             lifecycle["created"] += 1
             self.closed = False
+            self._sdk = SimpleNamespace(
+                prepare=lambda: None,
+                _robot=SimpleNamespace(
+                    chassis=SimpleNamespace(
+                        set_control_mode=lambda *a, **kw: SimpleNamespace(
+                            is_success=True, error_message=""
+                        ),
+                        set_velocity=lambda *a, **kw: SimpleNamespace(
+                            is_success=True, error_message=""
+                        ),
+                    )
+                ),
+                _types=_FakeSdkTypes,
+            )
 
         def gripper_max_rad(self, arm):
             return 4.5
