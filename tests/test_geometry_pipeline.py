@@ -346,6 +346,7 @@ def test_visualizer_executor_and_offline_cli_e2e(tmp_path: Path, pipeline_config
     assert real_abort.moved is False
 
     real_go = _MockRealExecutor()
+    monkeypatch.setattr("seu_task_manager.task_fsm.place", lambda *args: None)
     go_res = TaskStateMachine(
         base_cfg, executor=real_go, no_gui_vis=True, no_confirm=False, input_fn=lambda _: ""
     ).run()

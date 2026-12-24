@@ -3,6 +3,7 @@
 
 在 X–Z 正视图中由通用开口、板厚与可选边距推导各通道左下内角。
 平贴 AprilTag 按码族和 ID 显示实际码图，选择贴法后生成定位器使用的刚体变换。
+在 X–Y 俯视图中拖出三个放置点的朝向，手动填写共用放手高度。
 只有在网页中确认写入后才备份原文件并保存。
 可用 --file 指定 YAML 文件，用 --host、--port 设置监听地址。
 """
@@ -265,6 +266,8 @@ def normalize_and_resolve(raw_layout: Dict[str, Any]) -> Tuple[Dict[str, Any], L
     """同步 AprilTag 双向变换，并为每个通道生成左下角位姿与净尺寸。"""
     data = copy.deepcopy(raw_layout)
     warnings: List[str] = []
+    if data.get("table") is not None:
+        positive_length(data["table"].get("height_m") or 0, "放手高度")
 
     # 1. 同步每个 AprilTag 的 tag_to_shelf_base 与 tag_in_shelf_base，确保绝对一致
     tags_block = data.setdefault("apriltags", {})
@@ -451,6 +454,7 @@ def dump_layout_yaml(data: Dict[str, Any]) -> str:
         "# apriltags.items 保存已确定贴法的标签位姿，供 ShelfLocator 读取。\n"
         "# front_rotation_cw_deg 是面对货架时，相对 OpenCV 正向码图的顺时针角度。\n"
         "# planar_items 中的旧标注可在编辑器内补选朝向。\n"
+        "# table 原点为桌面近侧左角，相对货架中心。放置点相对桌面，height_m 为 TCP 离桌面的高度。\n"
         "# ==============================================================================\n\n"
     )
     body = yaml.safe_dump(
@@ -531,6 +535,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
   .layers label { display:block; cursor:pointer; }
   select { padding:5px 7px; }
   .main-svg { display:block; width:100%; height:clamp(320px,53vh,640px); }
+  #svg-table { touch-action:none; user-select:none; }
+  #table-plane { cursor:crosshair; }
+  #place-points input[type=number] { width:100%; padding:5px; }
+  #place-points label { white-space:nowrap; cursor:pointer; }
+  #place-points tr:has(:checked) { background:#e4f4ee; }
+  #place-points input[type=radio] { accent-color:var(--accent); }
+  #tab-table input:invalid:not(:focus) { border-color:#b9c7c7; }
   svg text { font-family:"Noto Sans CJK SC",sans-serif; }
   .legend { padding:8px 20px 14px; flex-wrap:wrap; font-size:12px; color:var(--muted); gap:4px 16px; }
   .legend b { color:var(--accent); }
@@ -606,15 +617,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="workspace">
     <main class="sheet">
       <div class="toolbar">
-        <h2>货架正视图 <small class="units">X–Z · mm</small></h2>
+        <h2 id="view-title">货架正视图 <small class="units">X–Z · mm</small></h2>
         <div class="view-controls">
-          <details><summary>图层</summary><div class="layers">
+          <button id="switch-view" class="sm">桌面俯视图</button>
+          <details id="front-layers"><summary>图层</summary><div class="layers">
             <label><input id="show-pitch" type="checkbox"> 间距标尺</label>
             <label><input id="show-grid" type="checkbox"> 100 mm 网格</label>
           </div></details>
 
         </div>
       </div>
+      <div id="top-view" class="hidden">
+        <svg id="svg-table" class="main-svg" aria-label="桌面俯视图，按下设置放置点，拖动设置朝向"></svg>
+        <div class="legend"><b>桌面原点</b> 近侧左角　<span>沿 +X 为 0°，逆时针为正</span></div>
+      </div>
+      <div id="front-view">
       <svg id="svg-shelf" class="main-svg" aria-label="货架正面，点击开口选择通道，AprilTag 页可点选标签中心"></svg>
       <div class="legend">
         <span><b>lane_base</b>　选中通道前沿左下内角</span>
@@ -625,11 +642,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div><h3 id="selected-key"></h3><p class="hint">左下内角相对货架中心 · mm</p><p id="detail-readout" class="coords"></p></div>
         <svg id="opening" viewBox="0 0 180 100" aria-label="选中通道的开口净宽和净高测量端点"></svg>
       </section>
+      </div>
     </main>
     <aside class="sidebar">
       <div class="tabs">
         <button class="tab active" data-tab="shelf">实测尺寸</button>
         <button class="tab" data-tab="tags">AprilTag</button>
+        <button class="tab" data-tab="table">桌面放置</button>
         <button class="tab" data-tab="summary">坐标表</button>
       </div>
       <div id="tab-shelf" class="tab-body">
@@ -672,6 +691,28 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <p class="hint">在正视图点选黑框中心，或输入实测 X、Z，再选择与实物一致的码图。</p>
           <div id="tag-list" class="tag-list"></div>
           <p class="hint" id="locator-detector"></p>
+        </section>
+      </div>
+      <div id="tab-table" class="tab-body hidden">
+        <section class="card" id="table-frame">
+          <h3>桌面坐标系</h3>
+          <p class="hint">以桌面近侧左角为原点，输入相对货架中心的位置。桌面与货架同向时 yaw 为 0°。</p>
+          <div class="grid2">
+            <label class="field">原点 X · mm<input id="table-x" type="number" step="any" required></label>
+            <label class="field">原点 Y · mm<input id="table-y" type="number" step="any" required></label>
+            <label class="field">原点 Z · mm<input id="table-z" type="number" step="any" required></label>
+            <label class="field">桌面 yaw · °<input id="table-yaw" type="number" step="any" required></label>
+            <label class="field">宽度 X · mm<input id="table-width" type="number" step="any" min="0.001" required></label>
+            <label class="field">深度 Y · mm<input id="table-depth" type="number" step="any" min="0.001" required></label>
+          </div>
+        </section>
+        <section class="card">
+          <h3>放置点</h3>
+          <p class="hint">在俯视图按下确定位置，拖动箭头确定盒子朝向。选中编号可重新标注。</p>
+          <table><thead><tr><th>点</th><th>X · mm</th><th>Y · mm</th><th>yaw · °</th></tr></thead>
+            <tbody id="place-points"></tbody></table>
+          <label class="field">放手高度 height · mm（必填，三点共用）<input id="table-height" type="number" step="any" min="0.001" required></label>
+          <p class="hint">从桌面竖直向上量到放手时的 TCP。</p>
         </section>
       </div>
       <div id="tab-summary" class="tab-body hidden">
@@ -742,6 +783,8 @@ const metres = input => +(input.valueAsNumber / 1000).toFixed(9);
 const edges = ["left", "right", "bottom", "top"];
 let layout, grid, view, filePath, detector, dirty = false;
 let selectedLane = "L1_C1", tab = "shelf", editingTag = null;
+let table, topView = false;
+const slots = [1, 2, 3];
 let angleRequest = 0, previewImageUrl;
 let revision = 0, timer;
 let previewBody;
@@ -783,6 +826,49 @@ function showTab(name) {
     $("tab-" + button.dataset.tab).classList.toggle("hidden", !active);
   });
   $("svg-shelf").classList.toggle("placing", name === "tags");
+  if (name !== "table" && topView) switchView(false);
+}
+
+function switchView(top) {
+  topView = top;
+  if (top) showTab("table");
+  $("top-view").classList.toggle("hidden", !top);
+  $("front-view").classList.toggle("hidden", top);
+  $("front-layers").classList.toggle("hidden", top);
+  $("switch-view").textContent = top ? "货架正视图" : "桌面俯视图";
+  $("view-title").innerHTML = top ? '桌面俯视图 <small class="units">X–Y · mm</small>'
+                                  : '货架正视图 <small class="units">X–Z · mm</small>';
+  renderView();
+}
+
+function loadTable(data) {
+  table = data;
+  const [x,y,z] = data?.origin_xyz_m || [];
+  for (const [key,value] of Object.entries({x,y,z, width:data?.width_m, depth:data?.depth_m, height:data?.height_m})) {
+    $("table-" + key).value = value == null ? "" : mm(value);
+  }
+  $("table-yaw").value = data?.yaw_deg ?? 0;
+  $("place-points").innerHTML = slots.map(n => {
+    const p = data?.points[n-1];
+    return `<tr><td><label><input type="radio" name="slot" value="${n}" ${n===1 ? "checked" : ""}> ${n}</label></td>
+      <td><input aria-label="点 ${n} X" id="x-${n}" type="number" step="any" required value="${p ? mm(p.x_m) : ""}"></td>
+      <td><input aria-label="点 ${n} Y" id="y-${n}" type="number" step="any" required value="${p ? mm(p.y_m) : ""}"></td>
+      <td><input aria-label="点 ${n} yaw" id="yaw-${n}" type="number" step="any" required value="${p ? p.yaw_deg : ""}"></td></tr>`;
+  }).join("");
+}
+
+function updateTable() {
+  table = {
+    origin_xyz_m: ["x","y","z"].map(axis => metres($("table-" + axis))),
+    yaw_deg: $("table-yaw").valueAsNumber,
+    width_m: metres($("table-width")), depth_m: metres($("table-depth")),
+    height_m: metres($("table-height")),
+    points: slots.map(n => ({
+      x_m: metres($("x-" + n)), y_m: metres($("y-" + n)), yaw_deg: $("yaw-" + n).valueAsNumber
+    }))
+  };
+  setDirty(true);
+  renderView();
 }
 
 function edgeDefaults() {
@@ -795,6 +881,7 @@ function acceptLayout(result) {
   ++revision;
   clearTimeout(timer);
   layout = result.layout;
+  loadTable(layout.table);
   detector = result.tag_detector;
   $("locator-detector").textContent = "当前定位后端 · " + detector;
   $("mt-family").querySelector('option[value="tag36h10"]').disabled = detector === "pupil_apriltags";
@@ -1043,6 +1130,52 @@ function frame(x,y,rpy,color,scaleX,scaleZ,name="") {
   return `<g pointer-events="none">${parts.join("")}</g>`;
 }
 
+// 桌面四角投影到货架 X–Y 平面，正视图和俯视图共用。
+function tableCorners() {
+  if (!table || $("table-frame").querySelector("input:invalid")) return null;
+  const [x,y] = table.origin_xyz_m, w = table.width_m, d = table.depth_m;
+  const a = table.yaw_deg * Math.PI/180, c = Math.cos(a), s = Math.sin(a);
+  return [[0,0],[w,0],[w,d],[0,d]].map(([u,v]) => [x+c*u-s*v, y+s*u+c*v]);
+}
+
+function renderTableSVG() {
+  const svg = $("svg-table"), corners = tableCorners();
+  if (!corners) {
+    svg.setAttribute("viewBox", "0 0 600 320");
+    svg.innerHTML = svgText(300,160,"请在侧栏填写桌面原点、宽度和深度",'fill="#52646b"');
+    return;
+  }
+  const shelf = view.shelf.outer_size_m, half = shelf.width_x/2, depth = shelf.depth_y || 0;
+  const xs = corners.map(p => p[0]), ys = corners.map(p => p[1]);
+  const left = Math.min(-half,...xs), right = Math.max(half,...xs);
+  const bottom = Math.min(0,...ys), top = Math.max(depth,...ys);
+  const s = Math.min(760/(right-left),400/(top-bottom));
+  svg.setAttribute("viewBox", `${left*s-55} ${-top*s-55} ${(right-left)*s+110} ${(top-bottom)*s+110}`);
+  svg.dataset.scale = s;
+  const [x,y] = table.origin_xyz_m, w = table.width_m*s, d = table.depth_m*s;
+  const active = +$("place-points").querySelector(":checked").value;
+  const parts = [
+    `<rect x="${-half*s}" y="${-depth*s}" width="${2*half*s}" height="${depth*s}" fill="#e1e7e6" stroke="#738784"/>`,
+    line(-half*s,0,half*s,0,'stroke="#738784" stroke-width="3"'),
+    svgText(0,-depth*s/2+5,"货架",'font-size="14" fill="#52646b"'),
+    `<g id="table-plane" transform="translate(${x*s} ${-y*s}) rotate(${-table.yaw_deg})">
+      <rect y="${-d}" width="${w}" height="${d}" fill="#eef7f5" stroke="#066f65" stroke-width="2"/>
+      <path d="M0 0H32m-6 -4l6 4 -6 4 M0 0V-32m-4 6l4 -6 4 6" fill="none" stroke="#066f65" stroke-width="2"/>
+      <circle r="4" fill="#066f65"/>
+      <g font-size="13" fill="#066f65"><text x="36" y="16">+X</text><text x="-27" y="-34">+Y</text>
+        ${svgText(w/2,30,mm(table.width_m)+" mm")}
+        <text x="${w+9}" y="${-d/2}">${mm(table.depth_m)} mm</text></g>`
+  ];
+  table.points.forEach(({x_m,y_m,yaw_deg},i) => {
+    if (![x_m,y_m,yaw_deg].every(Number.isFinite)) return;
+    const color = active === i+1 ? "#066f65" : "#48616a";
+    parts.push(`<g transform="translate(${x_m*s} ${-y_m*s})" fill="${color}">
+      <path transform="rotate(${-yaw_deg})" d="M0 -2H31V-7L43 0 31 7V2H0Z"/>
+      <circle r="12"/>${svgText(0,5,i+1,'font-size="14" fill="white"')}</g>`);
+  });
+  svg.innerHTML = parts.join("") + "</g>";
+}
+
 function renderShelfSVG(lanes) {
   const sh = view.shelf, outer = sh.outer_size_m;
   const sx = Math.min(760/outer.width_x, 400/outer.height_z), sz = sx;
@@ -1119,6 +1252,14 @@ function renderShelfSVG(lanes) {
   }
   parts.push("</g>", frame(0,0,[0,0,0],"#25383e",sx,sz,"shelf_base"));
   parts.push(frame(...origin(selectedLane),selected.pose_in_shelf_base.rpy_deg,"#066f65",sx,sz,"lane_base"));
+  const tableXY = tableCorners();
+  if (tableXY) {
+    const [x,,z] = table.origin_xyz_m;
+    parts.push(`<g pointer-events="none" fill="#066f65">
+      <polyline points="${points(tableXY.map(([u]) => [u,z]))}" stroke="#066f65" stroke-width="5"/>
+      <circle cx="${x*sx}" cy="${-z*sz}" r="5"/>
+      ${svgText(x*sx,-z*sz-9,"桌面原点",'font-size="13" stroke="white" stroke-width="3" paint-order="stroke"')}</g>`);
+  }
   const svg = $("svg-shelf");
   svg.dataset.scale = sx;
   svg.setAttribute("viewBox", `${left-56} ${top-49} ${right-left+112} ${bottom-top+106}`);
@@ -1127,6 +1268,7 @@ function renderShelfSVG(lanes) {
 
 function renderView() {
   if (!view) return;
+  if (topView) return renderTableSVG();
   renderShelfSVG(view.lanes);
   const lane = view.lanes[selectedLane], g = lane.geometry_m;
   const [x,,z] = lane.pose_in_shelf_base.xyz_m.map(mm);
@@ -1144,6 +1286,39 @@ function renderView() {
 
 function bindEvents() {
   document.querySelectorAll(".tab").forEach(b => b.onclick = () => showTab(b.dataset.tab));
+  $("switch-view").onclick = () => switchView(!topView);
+  $("tab-table").oninput = e => {
+    if (e.target.type === "radio") renderView();
+    else updateTable();
+  };
+  const topSvg = $("svg-table");
+  // 在桌面局部坐标中读鼠标位置，消去页面缩放和桌面自身的 yaw。
+  const tablePoint = e => new DOMPoint(e.clientX, e.clientY)
+    .matrixTransform($("table-plane").getScreenCTM().inverse());
+  let start, slot;
+  topSvg.onpointerdown = e => {
+    if (e.button !== 0 || !e.target.closest("#table-plane")) return;
+    start = tablePoint(e);
+    const scale = topSvg.dataset.scale;
+    if (start.x < 0 || start.y > 0 || start.x > table.width_m*scale || -start.y > table.depth_m*scale) return;
+    topSvg.setPointerCapture(e.pointerId);
+    slot = $("place-points").querySelector(":checked").value;
+    $("x-" + slot).value = Math.round(1000*start.x/scale);
+    $("y-" + slot).value = Math.round(-1000*start.y/scale);
+    $("yaw-" + slot).value = 0;
+    updateTable();
+  };
+  topSvg.onpointermove = topSvg.onpointerup = e => {
+    if (!topSvg.hasPointerCapture(e.pointerId)) return;
+    const p = tablePoint(e);
+    const yaw = Math.atan2(start.y-p.y, p.x-start.x) * 180/Math.PI;
+    $("yaw-" + slot).value = +yaw.toFixed(1);
+    if (e.type === "pointerup") {
+      const next = $("place-points").querySelector("tr:has(input:invalid) input[type=radio]");
+      if (next) next.checked = true;
+    }
+    updateTable();
+  };
   for (const id of ["show-pitch", "show-grid"]) $(id).onchange = renderView;
   $("lane-select").onchange = e => {
     selectedLane = e.target.value;
@@ -1209,6 +1384,15 @@ function bindEvents() {
       invalid.reportValidity();
       return;
     }
+    if (table) {
+      const missing = $("tab-table").querySelector("input:invalid");
+      if (missing) {
+        showTab("table");
+        missing.reportValidity();
+        return;
+      }
+      layout.table = table;
+    }
     // 确认写入的必须是用户刚刚预览的那份草稿。
     const body = JSON.stringify(layout);
     try {
@@ -1217,7 +1401,8 @@ function bindEvents() {
       previewBody = body;
       const tags = result.layout.apriltags;
       $("ms-summary").textContent = `${filePath} · ${Object.keys(result.layout.resolved.lanes).length} 个通道 · ${tags.items.length} 张可定位标签`
-        + (tags.planar_items.length ? ` · ${tags.planar_items.length} 张待选朝向` : "");
+        + (tags.planar_items.length ? ` · ${tags.planar_items.length} 张待选朝向` : "")
+        + (table ? ` · 3 个放置点 · 放手高度 ${mm(table.height_m)} mm` : "");
       $("ms-warnings").textContent = result.warnings.join("　");
       $("ms-warnings").classList.toggle("show", Boolean(result.warnings.length));
       $("ms-yaml").textContent = result.yaml;

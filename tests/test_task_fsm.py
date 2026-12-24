@@ -20,6 +20,7 @@ import pytest
 from grasp_box_bringup import pipeline_api, run_grasp
 from grasp_box_bringup.executor_adapter import MoveItPickExecutor
 from grasp_box_geometry.plane_fitting import fit_front_plane
+from grasp_box_geometry.pose_builder import Pose6D
 from grasp_box_geometry.rgbd_align import align_disparity_to_rgb_mask
 from grasp_box_vision.camera_capture import CaptureBundle, load_head_camera_calibration
 from seu_task_manager.run_task import run_task_from_args
@@ -80,6 +81,7 @@ def test_auto_primary_fails_switches_to_other_arm_single_arm_control_session(
         return synthetic_left_side_observation
 
     monkeypatch.setattr("seu_task_manager.task_fsm.perceive_box_surface", _fake_perceive)
+    monkeypatch.setattr("grasp_box_place.place.get_place_pose", lambda *args: Pose6D(0.5, 0, 1, 0, 0, 0, 1))
     monkeypatch.setattr(cam_mod, "import_x2robot", lambda *a, **kw: None)
     monkeypatch.setattr("grasp_box_bringup.executor_adapter.time.sleep", lambda _: None)
 
@@ -159,8 +161,9 @@ def test_auto_primary_fails_switches_to_other_arm_single_arm_control_session(
     assert perceive_calls == 1, "换手规划不得重新采图"
     assert lifecycle["created"] == 1, "全程只能初始化 1 次 ArmControl"
     assert lifecycle["closed"] == 1, "退出状态机时统一关闭 1 次 ArmControl"
-    assert lifecycle["plan_calls"] == [("left", 3, 7), ("right", 3, 7)]
-    assert lifecycle["executed"] == ["right"]
+    assert lifecycle["plan_calls"] == [("left", 3, 6), ("right", 3, 6), ("right", 3, 1)]
+    assert lifecycle["executed"] == ["right", "right"]
+    assert lifecycle["homed"] == ["right_arm", "right_arm"]
     assert res["state_history"] == [
         TaskState.NAV_TO_PICK,
         TaskState.PERCEIVE,
