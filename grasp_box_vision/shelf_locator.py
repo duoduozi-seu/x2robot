@@ -15,6 +15,7 @@ import math
 from pathlib import Path
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+import xml.etree.ElementTree as ET
 
 import cv2
 import numpy as np
@@ -60,6 +61,37 @@ def transform_to_matrix(
     return mat
 
 
+def resolve_urdf_fixed_chain(
+    node: Any,
+    target_frame: str,
+    stop_frame: str = "base_link",
+) -> Tuple[str, np.ndarray]:
+    """沿 /robot_description 的 fixed 关节链回溯到最近活动关节连杆，返回 (anchor_frame, T_anchor_target)。"""
+    from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+    from rclpy.wait_for_message import wait_for_message
+    from std_msgs.msg import String
+
+    qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
+    ok, msg = wait_for_message(String, node, "/robot_description", qos_profile=qos, time_to_wait=2.0)
+    if not ok:
+        raise TimeoutError("未收到 /robot_description")
+
+    joints = {
+        j.find("child").attrib["link"]: (j.find("parent").attrib["link"], j.attrib["type"], j.find("origin"))
+        for j in ET.fromstring(msg.data).findall("joint")
+    }
+    cur, mat = target_frame, np.eye(4, dtype=np.float64)
+    while cur != stop_frame and cur in joints and joints[cur][1] == "fixed":
+        parent, _, origin = joints[cur]
+        if origin is not None:
+            step = np.eye(4, dtype=np.float64)
+            step[:3, :3] = Rotation.from_euler("xyz", [float(v) for v in origin.attrib.get("rpy", "0 0 0").split()]).as_matrix()
+            step[:3, 3] = [float(v) for v in origin.attrib.get("xyz", "0 0 0").split()]
+            mat = step @ mat
+        cur = parent
+    return cur, mat
+
+
 def lookup_base_from_rgb_camera(
     base_frame: str = "base_link",
     rgb_optical_frame: str = "camera_head_front_color_optical_frame",
@@ -82,26 +114,25 @@ def lookup_base_from_rgb_camera(
     tf_buffer = Buffer()
     tf_listener = TransformListener(tf_buffer, node)
     try:
+        anchor, t_anchor_cam = resolve_urdf_fixed_chain(node, rgb_optical_frame, base_frame)
         deadline = time.monotonic() + float(timeout_sec)
         last_err = ""
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.05)
             ok, err_str = tf_buffer.can_transform(
-                base_frame, rgb_optical_frame, Time(), return_debug_tuple=True
+                base_frame, anchor, Time(), return_debug_tuple=True
             )
             if ok:
-                tf_stamped = tf_buffer.lookup_transform(
-                    base_frame, rgb_optical_frame, Time()
-                )
+                tf_stamped = tf_buffer.lookup_transform(base_frame, anchor, Time())
                 tr = tf_stamped.transform.translation
                 rot = tf_stamped.transform.rotation
                 return transform_to_matrix(
                     [tr.x, tr.y, tr.z], [rot.x, rot.y, rot.z, rot.w]
-                )
+                ) @ t_anchor_cam
             last_err = str(err_str)
         raise TimeoutError(
             f"在 {timeout_sec:.1f}s 内未查询到 ROS 2 TF 变换 "
-            f"{base_frame} <- {rgb_optical_frame}（最后状态：{last_err}）"
+            f"{base_frame} <- {anchor}（最后状态：{last_err}）"
         )
     finally:
         tf_listener.unregister()

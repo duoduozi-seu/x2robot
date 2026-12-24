@@ -1,6 +1,8 @@
-"""ChArUco detection and geometry for the EX001 head cameras."""
+"""A3 ArUco grid detection and geometry for the EX001 head cameras."""
 
+from collections import Counter
 from dataclasses import dataclass, field
+from functools import partial
 
 import cv2
 import numpy as np
@@ -13,41 +15,49 @@ RECTIFIED_HORIZONTAL_FOV_DEG = 100.0
 
 
 class BoardDetector:
-    squares = (12, 9)
+    columns, rows = 4, 6
     dictionary_name = "DICT_5X5_100"
-    square_m = 0.015
-    marker_m = 0.01125
+    marker_m = 0.050
+    gap_m = 0.015
+    pitch_m = marker_m + gap_m
 
     def __init__(self):
+        # IDs run left to right, then top to bottom. Point 4*ID + k follows
+        # the marker's decoded corner order (top left, clockwise on the print).
+        m = self.marker_m
+        self.points = np.array([
+            (col * self.pitch_m + dx, row * self.pitch_m + dy, 0.0)
+            for row in range(self.rows)
+            for col in range(self.columns)
+            for dx, dy in ((0, 0), (m, 0), (m, m), (0, m))
+        ], dtype=np.float64)
+
         aruco = cv2.aruco
-        dictionary = aruco.getPredefinedDictionary(aruco.DICT_5X5_100)
-        if hasattr(aruco, "CharucoDetector"):
-            board = aruco.CharucoBoard(self.squares, self.square_m, self.marker_m, dictionary)
-            board.setLegacyPattern(True)
-            self.points = board.getChessboardCorners().astype(np.float64)
-            self._detector = aruco.CharucoDetector(board)
+        dictionary = aruco.getPredefinedDictionary(getattr(aruco, self.dictionary_name))
+        detector = getattr(aruco, "ArucoDetector", None)
+        params = aruco.DetectorParameters() if detector else aruco.DetectorParameters_create()
+        params.cornerRefinementMethod = aruco.CORNER_REFINE_SUBPIX
+        params.cornerRefinementWinSize = 3
+        if detector:
+            self._detect_markers = detector(dictionary, params).detectMarkers
         else:
-            self._board = aruco.CharucoBoard_create(
-                *self.squares, self.square_m, self.marker_m, dictionary
+            self._detect_markers = partial(
+                aruco.detectMarkers, dictionary=dictionary, parameters=params
             )
-            self.points = self._board.chessboardCorners.astype(np.float64)
-            self._dictionary = dictionary
-            self._detector = None
 
     def detect(self, image):
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-        if self._detector is None:
-            markers, marker_ids, _ = cv2.aruco.detectMarkers(gray, self._dictionary)
-            if marker_ids is None or len(marker_ids) < 2:
-                return {}
-            _, corners, ids = cv2.aruco.interpolateCornersCharuco(
-                markers, marker_ids, gray, self._board
-            )
-        else:
-            corners, ids, _, _ = self._detector.detectBoard(gray)
+        corners, ids, _ = self._detect_markers(gray)
         if ids is None:
             return {}
-        return dict(zip(map(int, ids.ravel()), corners.reshape(-1, 2).astype(np.float64)))
+        marker_ids = ids.ravel().tolist()
+        counts = Counter(marker_ids)
+        return {
+            4 * marker_id + k: point
+            for marker_id, marker in zip(marker_ids, corners)
+            if 0 <= marker_id < self.columns * self.rows and counts[marker_id] == 1
+            for k, point in enumerate(marker.reshape(4, 2).astype(np.float64))
+        }
 
 
 def shared_ids(*observations):
@@ -64,8 +74,9 @@ class Samples:
     def usable(self, ids, observations):
         if len(ids) < self.min_corners:
             return False
-        grid = np.array([(i % 11, i // 11) for i in ids])
-        if min(np.ptp(grid, axis=0)) < 2:
+        # Require shared markers in at least two rows and two columns.
+        rows, cols = np.divmod(np.asarray(ids) // 4, BoardDetector.columns)
+        if np.ptp(rows) == 0 or np.ptp(cols) == 0:
             return False
         return all(
             cv2.contourArea(cv2.convexHull(np.float32([obs[i] for i in ids]))) >= 400
@@ -320,9 +331,10 @@ def solve_calibration(board, samples, size, rgb):
         "optical_axes": "x right, y down, z forward",
         "extrinsic_convention": "p_target = rotation @ p_source + translation_m",
         "board": {
-            "squares_x": board.squares[0],
-            "squares_y": board.squares[1],
-            "square_length_m": board.square_m,
+            # Preserve the YAML keys. One grid cell spans one marker pitch.
+            "squares_x": board.columns,
+            "squares_y": board.rows,
+            "square_length_m": board.pitch_m,
             "marker_length_m": board.marker_m,
             "dictionary": board.dictionary_name,
         },

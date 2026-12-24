@@ -20,8 +20,10 @@ from scipy.spatial.transform import Rotation
 from sensor_msgs.msg import CameraInfo, Image
 from tf2_ros import Buffer, TransformListener
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "seu_moveit_bringup"))
 
+from grasp_box_vision.shelf_locator import resolve_urdf_fixed_chain, transform_to_matrix
 from seu_moveit_bringup import ArmControl
 from seu_moveit_bringup.lib.tcp import make_pose
 
@@ -38,12 +40,12 @@ def tag_detector(tag_family):
     dictionary = cv2.aruco.getPredefinedDictionary(TAG_DICTIONARIES[tag_family])
     if hasattr(cv2.aruco, "ArucoDetector"):
         params = cv2.aruco.DetectorParameters()
-        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
         return cv2.aruco.ArucoDetector(dictionary, params).detectMarkers
 
     # 开发容器中的 OpenCV 4.6 使用函数式接口。
     params = cv2.aruco.DetectorParameters_create()
-    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
     return lambda gray: cv2.aruco.detectMarkers(gray, dictionary, parameters=params)
 
 
@@ -89,6 +91,7 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
             camera_from_tag[:3, 3] = tvec.ravel()
             observation.set_result((image.header, detected_id, camera_from_tag))
 
+    anchor, anchor_from_camera = resolve_urdf_fixed_chain(node, info.header.frame_id)
     image_sub = node.create_subscription(
         Image, f"{CAMERA_COLOR}/image_raw", on_image, qos_profile_sensor_data,
     )
@@ -101,13 +104,13 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
                 break
             header, tag_id, camera_from_tag = observation.result()
             stamp = Time.from_msg(header.stamp)
-            transform = tf_buffer.wait_for_transform_async("base_link", header.frame_id, stamp)
+            transform = tf_buffer.wait_for_transform_async("base_link", anchor, stamp)
             rclpy.spin_until_future_complete(node, transform, timeout_sec=0.3)
             if transform.done():
                 tf = transform.result().transform
                 break
             # 启动时图像可能早于 TF 缓存的起点，继续取下一帧。
-            tf_error = tf_buffer.can_transform("base_link", header.frame_id, stamp, return_debug_tuple=True)[1]
+            tf_error = tf_buffer.can_transform("base_link", anchor, stamp, return_debug_tuple=True)[1]
             transform.cancel()
             observation = Future()
     finally:
@@ -123,9 +126,7 @@ def read_target(node, tag_size_m, tag_family=DEFAULT_TAG_FAMILY):
         raise RuntimeError(f"已解算 {tag_family} ID {tag_id} 的位姿，图像时刻的 TF 查询失败：{tf_error}")
 
     p, q = tf.translation, tf.rotation
-    base_from_camera = np.eye(4)
-    base_from_camera[:3, :3] = Rotation.from_quat([q.x, q.y, q.z, q.w]).as_matrix()
-    base_from_camera[:3, 3] = [p.x, p.y, p.z]
+    base_from_camera = transform_to_matrix([p.x, p.y, p.z], [q.x, q.y, q.z, q.w]) @ anchor_from_camera
     # 指尖停在 Tag 外侧 5 cm，TCP +X 指向 Tag 中心。
     tag_from_tcp = np.array([
         [0, -1, 0, 0],

@@ -167,6 +167,7 @@ def test_auto_primary_fails_switches_to_other_arm_single_arm_control_session(
         TaskState.PLAN_PRIMARY_ARM,
         TaskState.PLAN_SECONDARY_ARM,
         TaskState.EXECUTE_PICK,
+        TaskState.RETREAT,
         TaskState.NAV_TO_PLACE,
         TaskState.PLACE,
         TaskState.DONE,

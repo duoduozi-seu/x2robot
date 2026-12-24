@@ -8,6 +8,7 @@ Capture with the board held still. U removes the last accepted sample.
 import argparse
 from collections import deque
 from datetime import datetime, timezone
+from itertools import count
 import math
 import os
 from pathlib import Path
@@ -135,6 +136,22 @@ def image_size(image):
     return image.shape[1], image.shape[0]
 
 
+def archive_current_yaml(path):
+    """Keep the active file readable until its replacement is ready."""
+    date = datetime.now().strftime("%Y%m%d")
+    for index in count(1):
+        suffix = "" if index == 1 else f"_{index}"
+        archive = path.with_name(f"{path.name}.{date}{suffix}.disabled")
+        try:
+            # A hard link preserves the old file without overwriting a prior archive.
+            os.link(path, archive)
+        except FileNotFoundError:
+            return None
+        except FileExistsError:
+            continue
+        return archive
+
+
 def write_yaml(path, result):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -142,7 +159,16 @@ def write_yaml(path, result):
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
             temporary = Path(stream.name)
             yaml.safe_dump(result, stream, sort_keys=False, allow_unicode=True)
-        os.replace(temporary, path)
+            stream.flush()
+            os.fsync(stream.fileno())
+        archive = archive_current_yaml(path)
+        try:
+            os.replace(temporary, path)
+        except OSError:
+            if archive is not None:
+                archive.unlink(missing_ok=True)
+            raise
+        return archive
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -180,7 +206,9 @@ def save_calibration(args, result, stereo, rgb):
         "rgb_optical_frame": rgb.frame_id,
         "rgb_intrinsics_source": "ROS CameraInfo (fixed during fitting)",
     }
-    write_yaml(args.output, result)
+    archive = write_yaml(args.output, result)
+    if archive is not None:
+        print(f"Archived previous calibration as {archive}", flush=True)
     print(f"Saved {args.output}", flush=True)
     print(
         f"Baseline {1000 * result['baseline_m']:.2f} mm, "

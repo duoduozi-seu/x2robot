@@ -27,6 +27,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from grasp_box_vision.shelf_locator import (
     APRILTAG_CV2_DICT_MAP,
+    resolve_urdf_fixed_chain,
     transform_to_matrix,
 )
 
@@ -44,6 +45,7 @@ def read_rgb():
                              lambda msg: messages.update(info=msg), qos_profile_sensor_data)
     node.create_subscription(Image, RGB_TOPIC + "/image_raw",
                              lambda msg: messages.update(image=msg), qos_profile_sensor_data)
+    anchor, anchor_from_camera = None, None
     try:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
@@ -51,15 +53,17 @@ def read_rgb():
             if "info" not in messages or "image" not in messages:
                 continue
             image = messages["image"]
+            if anchor is None:
+                anchor, anchor_from_camera = resolve_urdf_fixed_chain(node, image.header.frame_id)
             stamp = Time.from_msg(image.header.stamp)
-            if not buffer.can_transform("base_link", image.header.frame_id, stamp):
+            if not buffer.can_transform("base_link", anchor, stamp):
                 continue
-            transform = buffer.lookup_transform("base_link", image.header.frame_id, stamp).transform
+            transform = buffer.lookup_transform("base_link", anchor, stamp).transform
             position, rotation = transform.translation, transform.rotation
             base_from_camera = transform_to_matrix(
                 [position.x, position.y, position.z],
                 [rotation.x, rotation.y, rotation.z, rotation.w],
-            )
+            ) @ anchor_from_camera
             rgb = CvBridge().imgmsg_to_cv2(image, desired_encoding="bgr8")
             info = messages["info"]
             intrinsics = np.asarray(info.k).reshape(3, 3)
