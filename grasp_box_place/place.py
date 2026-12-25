@@ -40,17 +40,29 @@ def get_place_pose(cfg, calibration, item_index: int) -> Pose6D:
 
 
 def place(cfg, calibration, executor, arm, item_index: int) -> None:
-    target = get_place_pose(cfg, calibration, item_index)
-    for step in range(5):
-        pose = replace(target, z=target.z + step * 0.02)
-        try:
-            plan = executor.plan(arm, [("MoveJ", "place", pose)])
-        except RuntimeError:
-            continue
-        executor.execute(plan)
-        # TODO: 关闭气泵松手
-        executor.go_home(arm)
-        return
+    import time
 
-    logging.warning("放置点 %d 提高 8 cm 后仍不可达，保持 homing，松手待接入", item_index)
+    if executor.control is None:
+        executor.open()
+    current = executor.control.read_tcp(arm, frame="base_link").pose
+    p, q = current.position, current.orientation
+    target = Pose6D(p.x + 0.20, p.y, p.z, q.x, q.y, q.z, q.w)
+    plan = executor.plan(arm, [("MoveJ", "place", target)])
+    executor.execute(plan)
+    time.sleep(1.0)
+    executor.go_home(arm)
+
+    # target = get_place_pose(cfg, calibration, item_index)
+    # for step in range(5):
+    #     pose = replace(target, z=target.z + step * 0.02)
+    #     try:
+    #         plan = executor.plan(arm, [("MoveJ", "place", pose)])
+    #     except RuntimeError:
+    #         continue
+    #     executor.execute(plan)
+    #     # TODO: 关闭气泵松手
+    #     executor.go_home(arm)
+    #     return
+    #
+    # logging.warning("放置点 %d 提高 8 cm 后仍不可达，保持 homing，松手待接入", item_index)
     # TODO: 关闭气泵松手
